@@ -93,7 +93,7 @@ export const NO_PERSON_PLAN = [
   "PRODUCT ONLY — NO PEOPLE. This overrides every talent, presenter, model or \"Malaysian talent\" instruction above, including the sub-style card: the storyboard must not contain any human being — no presenter, model, face, body, hands, fingers, silhouette, shadow or reflection of a person.",
   "Keep the chosen sub-style's hook, beat flow, pacing and mood, but tell every beat with the product itself: hero packshots, macro shots of the texture or a swatch on a clean surface, the ingredients or key benefit shown as objects, the product in a real setting (vanity, bathroom shelf, bedside table, kitchen counter, bag, desk), the product moving on its own (cap twisting off, pump pressing, cream dripping, bottle spinning, light sweeping across the label), and props and environment that show the benefit.",
   "Where a beat would normally show a person using the product, show the result or the moment through the product, props and setting instead.",
-  "The product is never held: in every panel say what it rests on or stands on (counter, shelf, marble, tray, stand), including label close-ups — a close-up of something held in a hand is the most common way a person slips in.",
+  "The product is never held: in every panel say what it rests on or stands on (counter, shelf, marble, tray, stand), including label close-ups — a close-up of something held in a hand is the most common way a person slips in. For a label close-up, film the product lying on or standing on the surface from above or from the side, never tilted toward the camera as if someone were showing it.",
   "</product_only>",
 ].join("\n");
 
