@@ -68,6 +68,8 @@ export async function POST(req: Request) {
   const captionRule = noSubtitle
     ? "ABSOLUTELY NO on-screen captions, subtitles, or any text overlay anywhere in the video — pure imagery only (the ONLY text allowed is the product's own real packaging label)"
     : "on-screen captions short and correctly spelled";
+  // "No Person — Product Only" storyboard → the video stays person-free too: product shots only, off-screen voiceover.
+  const noPerson = meta.no_person === true;
   const productName = String(meta.product_name || "");
   const productDetail = String(meta.product_detail || "");
   let productImage = (Array.isArray(meta.image_urls) ? meta.image_urls : []).filter((u: any) => typeof u === "string" && u.trim())[0] || "";
@@ -115,7 +117,9 @@ export async function POST(req: Request) {
   // the cascade fires (so the slow orChat call never blocks the response).
   // Seedance drifts into Indonesian, so it gets the STRICT no-Indon rule (Malay
   // OR English, dynamic). Omni keeps its original forced-Malay line untouched.
-  const tail = `Malaysian presenter, natural Bahasa Melayu voiceover (no Indonesian slang), ${captionRule}, vertical 9:16, about ${duration} seconds. No on-screen medical or whitening claims.`;
+  const tail = noPerson
+    ? `PRODUCT ONLY — no human appears at any moment (no presenter, model, face, body, hands, fingers, silhouette or reflection of a person); show only the product, its texture, props and the setting, with the product moving on its own. Natural Bahasa Melayu off-screen voiceover narration (no Indonesian slang), ${captionRule}, vertical 9:16, about ${duration} seconds. No on-screen medical or whitening claims.`
+    : `Malaysian presenter, natural Bahasa Melayu voiceover (no Indonesian slang), ${captionRule}, vertical 9:16, about ${duration} seconds. No on-screen medical or whitening claims.`;
   // Storyboard blueprint (image 1) + separate product ref (image 2). Both Omni
   // AND Seedance use this SAME two-image flow now — Seedance runs through p7
   // (PixelByte) which has no face filter, so no special-casing.
@@ -124,7 +128,9 @@ export async function POST(req: Request) {
     `Use image 2 ONLY as the product identity reference (copy the exact label text, colour, shape and packaging; never redraw or invent the label — if it can't be shown sharply, angle the product away). ` +
     `${creative} ` + tail;
 
-  const defaultCreative = `Create a ${main === "pc" ? "premium cinematic" : "natural UGC-style"} 15-second vertical video for the product, Malaysian presenter and setting.`;
+  const defaultCreative = noPerson
+    ? `Create a ${main === "pc" ? "premium cinematic" : "natural UGC-style"} 15-second vertical product-only video in a Malaysian setting, with no people on screen.`
+    : `Create a ${main === "pc" ? "premium cinematic" : "natural UGC-style"} 15-second vertical video for the product, Malaysian presenter and setting.`;
   const provisionalPrompt = buildPrompt(defaultCreative);
 
   const imageUrls = [storyboardUrl, productImage].filter(Boolean).slice(0, 2);
@@ -163,6 +169,7 @@ export async function POST(req: Request) {
         // Carried from the storyboard so Resubmit + settle keep the no-subtitle
         // choice (the prompt above already reflects it).
         no_subtitle: noSubtitle || null,
+        no_person: noPerson || null,
         upload_status: "queued",
       },
     })
@@ -184,7 +191,9 @@ export async function POST(req: Request) {
           modelKey: "model_custom_idea",
           systemPrompt:
             `Write ONE vivid creative-direction sentence (max ~30 words) for a 15-second VERTICAL product video, matched to the given sub-style and product. ` +
-            `Malaysian talent + local setting. Claim-safe (no medical/whitening words). Describe look, talent, lighting, camera motion, mood — NOT a shot list. Output ONLY the sentence.`,
+            (noPerson
+              ? `PRODUCT ONLY — no people, faces or hands; local Malaysian setting. Claim-safe (no medical/whitening words). Describe look, setting, props, lighting, camera motion, mood — NOT a shot list. Output ONLY the sentence.`
+              : `Malaysian talent + local setting. Claim-safe (no medical/whitening words). Describe look, talent, lighting, camera motion, mood — NOT a shot list. Output ONLY the sentence.`),
           userPrompt: `Sub-style: ${sub} (${mainLabelOf(main)}). Product: ${productName || "(unnamed)"} — ${productDetail || "(no detail)"}.`,
           temperature: 0.9,
           maxTokens: 120,

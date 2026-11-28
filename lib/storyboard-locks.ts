@@ -57,24 +57,47 @@ export function productLockRule(avatarCount: number, productCount: number): stri
 // Gemini follows flowing descriptive sentences and explicit layout better than
 // tag lists / negative lists, renders quoted caption text faithfully, and keeps
 // products exact when told to copy the attached photos.
-export function nanoBananaGuide(noSubtitle: boolean): string {
+export function nanoBananaGuide(noSubtitle: boolean, noPerson = false): string {
   return [
     "",
     "",
     "<render_engine>",
-    "Your prompt is sent to Google Nano Banana 2.1 (a Gemini image model) together with the client's reference photos (presenter face first if any, then the product photos). Write it the way this model follows best:",
+    noPerson
+      ? "Your prompt is sent to Google Nano Banana 2.1 (a Gemini image model) together with the client's product photos. Write it the way this model follows best:"
+      : "Your prompt is sent to Google Nano Banana 2.1 (a Gemini image model) together with the client's reference photos (presenter face first if any, then the product photos). Write it the way this model follows best:",
     "- Clear, flowing natural-language sentences — not keyword lists, tags, weights or parameters, and no negative-prompt list. Describe what you want to see.",
     "- State the layout once, exactly (e.g. 'nine equal panels in a 3x3 grid, flush edge-to-edge with thin white gutters'), then describe every panel in reading order as 'Panel 1: …', 'Panel 2: …' — subject, action, camera framing, setting and light.",
     "- Call the product 'the product from the reference photos' and say it must match them exactly — packaging colour, shape, cap, logo and label. Never invent a colour, material or design; only add product details given in the brief.",
-    "- Keep one consistent presenter across all panels (same face, hijab or hair, outfit) unless the sub-style needs different people.",
+    noPerson
+      ? "- No people in any panel: describe only the product, its texture, props and the setting, so the image model has nothing to draw a person from."
+      : "- Keep one consistent presenter across all panels (same face, hijab or hair, outfit) unless the sub-style needs different people.",
     noSubtitle
       ? "- No captions: every panel is pure imagery."
       : "- Captions: write each panel's caption inside double quotes exactly as it must appear, and describe the caption style once (e.g. big bold white sans-serif with a soft shadow, lower third). No other text in the panels.",
-    "- UGC = photorealistic smartphone footage (natural window or room light, real Malaysian home, true skin texture). Product Commercial = studio-grade light and deliberate art direction.",
+    noPerson
+      ? "- UGC = photorealistic smartphone footage of the product in a real Malaysian home (natural window or room light, real surfaces and clutter). Product Commercial = studio-grade light and deliberate art direction."
+      : "- UGC = photorealistic smartphone footage (natural window or room light, real Malaysian home, true skin texture). Product Commercial = studio-grade light and deliberate art direction.",
     "- Keep the whole image prompt under about 2,500 characters.",
     "</render_engine>",
   ].join("\n");
 }
+
+// "No Person — Product Only" (client toggle, 2026-11-28): the storyboard keeps the chosen sub-style's hook, beats and
+// mood but shows NO human at all. NO_PERSON_PLAN goes to the planner (it overrides every talent/presenter line in the
+// global rules and the sub-style card); NO_PERSON_RULE is appended to the final image prompt so it holds whatever the
+// planner wrote. The storyboard video route reads metadata.no_person and keeps the video person-free too.
+export const NO_PERSON_PLAN = [
+  "",
+  "",
+  "<product_only>",
+  "PRODUCT ONLY — NO PEOPLE. This overrides every talent, presenter, model or \"Malaysian talent\" instruction above, including the sub-style card: the storyboard must not contain any human being — no presenter, model, face, body, hands, fingers, silhouette, shadow or reflection of a person.",
+  "Keep the chosen sub-style's hook, beat flow, pacing and mood, but tell every beat with the product itself: hero packshots, macro shots of the texture or a swatch on a clean surface, the ingredients or key benefit shown as objects, the product in a real setting (vanity, bathroom shelf, bedside table, kitchen counter, bag, desk), the product moving on its own (cap twisting off, pump pressing, cream dripping, bottle spinning, light sweeping across the label), and props and environment that show the benefit.",
+  "Where a beat would normally show a person using the product, show the result or the moment through the product, props and setting instead.",
+  "</product_only>",
+].join("\n");
+
+export const NO_PERSON_RULE =
+  "\n\nABSOLUTE HARD RULE — PRODUCT ONLY, NO PEOPLE: no human being may appear in any panel — no presenter, model, face, body, hands, fingers, arms, silhouette, shadow or reflection of a person. Every panel shows only the product (exactly as in the reference photos), its texture, props and the setting.";
 
 // Planner output format (CONCEPT line, then the prompt) — appended to the user prompt.
 export const STORYBOARD_OUTPUT_FORMAT = [

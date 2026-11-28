@@ -11,6 +11,8 @@ import {
   planStoryboardPrompt,
   loadPastConcepts,
   STORYBOARD_OUTPUT_FORMAT,
+  NO_PERSON_PLAN,
+  NO_PERSON_RULE,
 } from "@/lib/storyboard-locks";
 
 export const runtime = "nodejs";
@@ -119,7 +121,9 @@ export async function POST(req: Request) {
     }
 
     // Render-engine notes — storyboards are drawn by Nano Banana 2.1 (2026-11-20).
-    const sysPrompt = sysPromptBase + nanoBananaGuide(meta.no_subtitle === true);
+    // A "No Person — Product Only" storyboard stays person-free when replaced.
+    const noPerson = meta.no_person === true;
+    const sysPrompt = sysPromptBase + nanoBananaGuide(meta.no_subtitle === true, noPerson) + (noPerson ? NO_PERSON_PLAN : "");
 
     // NO-REPEAT: the replacement must also differ from this project's past-7-day
     // concepts (the row being replaced is already deleted above).
@@ -169,6 +173,8 @@ export async function POST(req: Request) {
     if (meta.no_subtitle === true) {
       prompt = `${prompt}\n\nABSOLUTE HARD RULE — NO TEXT WHATSOEVER: this storyboard image must contain ZERO text of any kind. No subtitles, no captions, no on-screen words, no dialogue text, no headlines, no labels overlaid on the scene, no watermarks, no typography, no lettering, no numbers, no speech bubbles, no UI/graphics text. The ONLY text allowed is the product's own real packaging label as it physically appears on the product. Every panel is pure imagery (people, product, action, setting) with NO written words added.`;
     }
+
+    if (noPerson) prompt = `${prompt}${NO_PERSON_RULE}`;
 
     const r = await generateImageWithCascade({ primaryModel: STORYBOARD_MODEL, prompt, aspectRatio: "9:16", imageUrls: refImages.length > 0 ? refImages : undefined });
     if (r.ok) {

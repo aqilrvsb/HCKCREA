@@ -5,7 +5,7 @@
 // images (nano-banana-2.1) that land in the Images history grid below.
 
 import { useEffect, useState } from "react";
-import { Loader2, Sparkles, UserRound } from "lucide-react";
+import { Loader2, Package, Sparkles, Subtitles, UserRound } from "lucide-react";
 import { uploadImage } from "@/lib/upload-image";
 
 type SavedProduct = {
@@ -78,6 +78,9 @@ export default function StoryboardMode({ projectId }: { projectId?: string }) {
   const [noCta, setNoCta] = useState(false);
   // No subtitle — when ticked, storyboard images are 100% text-free (hard).
   const [noSubtitle, setNoSubtitle] = useState(false);
+  // No Person — Product Only: every frame (and the video made from it) shows only the product, whatever sub-style
+  // is picked. Turns Kekal Avatar off — there is no presenter to lock.
+  const [noPerson, setNoPerson] = useState(false);
   // Kekal Avatar — fixed presenter face across every human frame.
   const [keepAvatar, setKeepAvatar] = useState(false);
   const [avatarUrls, setAvatarUrls] = useState<string[]>([]);
@@ -275,7 +278,7 @@ export default function StoryboardMode({ projectId }: { projectId?: string }) {
       setErr("Pilih sub-style dulu.");
       return;
     }
-    if (keepAvatar && avatarUrls.length === 0) {
+    if (!noPerson && keepAvatar && avatarUrls.length === 0) {
       setErr("Kekal Avatar ditick — upload gambar avatar dulu.");
       return;
     }
@@ -301,10 +304,12 @@ export default function StoryboardMode({ projectId }: { projectId?: string }) {
           no_cta: (isCustom || subs.length === 1) && noCta ? true : undefined,
           // No-subtitle applies to every mode.
           no_subtitle: noSubtitle ? true : undefined,
+          // No Person — Product Only (no human in any frame; avatar ignored).
+          no_person: noPerson ? true : undefined,
           // Sent so the API can reject "Kekal Avatar ticked but no face
           // uploaded" instead of silently generating with no presenter lock.
-          keep_avatar: keepAvatar,
-          avatar_urls: keepAvatar ? avatarUrls : undefined,
+          keep_avatar: keepAvatar && !noPerson,
+          avatar_urls: keepAvatar && !noPerson ? avatarUrls : undefined,
           product: { name: pName.trim(), detail: pDetail.trim(), image_urls: pImgs.filter(Boolean).slice(0, 3) },
         }),
       });
@@ -460,15 +465,25 @@ export default function StoryboardMode({ projectId }: { projectId?: string }) {
         )}
       </div>
 
-      {/* Kekal Avatar — fixed presenter face */}
+      {/* Options — Kekal Avatar (fixed presenter face), No subtitle (text-free), No Person (product only). */}
       {productReady && (
-        <div className="rounded-2xl p-4" style={box}>
-          <label className="flex items-center gap-2 cursor-pointer">
-            <input type="checkbox" checked={keepAvatar} onChange={(e) => setKeepAvatar(e.target.checked)} style={{ accentColor: THEME, width: 16, height: 16 }} />
+        <div className="rounded-2xl p-4 space-y-2.5" style={box}>
+          <label className={`flex items-center gap-2 ${noPerson ? "cursor-not-allowed opacity-50" : "cursor-pointer"}`}>
+            <input type="checkbox" checked={keepAvatar && !noPerson} disabled={noPerson} onChange={(e) => setKeepAvatar(e.target.checked)} style={{ accentColor: THEME, width: 16, height: 16 }} />
             <span className="text-[13px] font-bold text-[var(--color-text-primary)] flex items-center gap-1.5"><UserRound className="w-4 h-4" /> Kekal Avatar</span>
-            <span className="text-[10px] text-[var(--color-text-muted)]">muka presenter sama tiap frame</span>
+            <span className="text-[10px] text-[var(--color-text-muted)]">{noPerson ? "tak perlu — No Person dipilih" : "muka presenter sama tiap frame"}</span>
           </label>
-          {keepAvatar && (
+          <label className="flex items-center gap-2 cursor-pointer">
+            <input type="checkbox" checked={noSubtitle} onChange={(e) => setNoSubtitle(e.target.checked)} style={{ accentColor: THEME, width: 16, height: 16 }} />
+            <span className="text-[13px] font-bold text-[var(--color-text-primary)] flex items-center gap-1.5"><Subtitles className="w-4 h-4" /> No subtitle</span>
+            <span className="text-[10px] text-[var(--color-text-muted)]">storyboard 100% tiada text (hard rule)</span>
+          </label>
+          <label className="flex items-center gap-2 cursor-pointer">
+            <input type="checkbox" checked={noPerson} onChange={(e) => setNoPerson(e.target.checked)} style={{ accentColor: THEME, width: 16, height: 16 }} />
+            <span className="text-[13px] font-bold text-[var(--color-text-primary)] flex items-center gap-1.5"><Package className="w-4 h-4" /> No Person — Product Only</span>
+            <span className="text-[10px] text-[var(--color-text-muted)]">tiada model/orang langsung, produk sahaja (ikut sub-style yang dipilih) — video pun sama</span>
+          </label>
+          {keepAvatar && !noPerson && (
             <div className="mt-3">
               <div className="flex items-center gap-2 flex-wrap">
                 {avatarUrls.map((u, i) => (
@@ -591,12 +606,6 @@ export default function StoryboardMode({ projectId }: { projectId?: string }) {
               </div>
             </div>
           )}
-          {/* No subtitle — applies to every mode (single + campaign). */}
-          <label className="flex items-center gap-2 cursor-pointer select-none text-[12px] font-bold px-3 py-2 rounded-lg" style={{ border: `1px solid ${noSubtitle ? THEME : "var(--color-border)"}`, background: noSubtitle ? `${THEME}18` : "var(--color-bg)", color: "var(--color-text-primary)" }}>
-            <input type="checkbox" checked={noSubtitle} onChange={(e) => setNoSubtitle(e.target.checked)} className="accent-[#f5b100]" />
-            No subtitle
-            <span className="text-[10px] font-normal text-[var(--color-text-muted)]">— storyboard 100% tiada text (hard rule)</span>
-          </label>
           <button onClick={generate} disabled={busy} className="w-full py-3 rounded-xl text-[14px] font-bold flex items-center justify-center gap-2" style={{ background: THEME, color: "#1a1a1a", opacity: busy ? 0.6 : 1 }}>
             {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
             {busy ? "Menjana…" : isCustom || subs.length === 1 ? `Jana ${qty} Storyboard` : `Jana Campaign (${subs.length} storyboard)`}
