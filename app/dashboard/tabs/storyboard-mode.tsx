@@ -8,6 +8,10 @@ import { useEffect, useState } from "react";
 import { Loader2, Package, Shirt, Sparkles, Subtitles, UserRound } from "lucide-react";
 import { uploadImage } from "@/lib/upload-image";
 
+// Kekal Avatar (fixed presenter face from uploaded photos) is hidden from the options box (owner 2026-11-29). The
+// code path stays; flip to false to bring the tick and the face upload back.
+const HIDE_KEKAL_AVATAR = true;
+
 type SavedProduct = {
   id: string;
   kind: "affiliate" | "manual";
@@ -281,7 +285,7 @@ export default function StoryboardMode({ projectId }: { projectId?: string }) {
       setErr("Pilih sub-style dulu.");
       return;
     }
-    if (!noPerson && keepAvatar && avatarUrls.length === 0) {
+    if (!HIDE_KEKAL_AVATAR && !noPerson && keepAvatar && avatarUrls.length === 0) {
       setErr("Kekal Avatar ditick — upload gambar avatar dulu.");
       return;
     }
@@ -308,13 +312,13 @@ export default function StoryboardMode({ projectId }: { projectId?: string }) {
           // No-subtitle applies to every mode.
           no_subtitle: noSubtitle ? true : undefined,
           // No Person — Product Only (no human in any frame; avatar ignored).
-          no_person: noPerson ? true : undefined,
+          no_person: noPerson && !muslimah ? true : undefined,
           // Model Muslimah — tutup aurat (ignored when No Person is on).
           muslimah: muslimah && !noPerson ? true : undefined,
           // Sent so the API can reject "Kekal Avatar ticked but no face
           // uploaded" instead of silently generating with no presenter lock.
-          keep_avatar: keepAvatar && !noPerson,
-          avatar_urls: keepAvatar && !noPerson ? avatarUrls : undefined,
+          keep_avatar: !HIDE_KEKAL_AVATAR && keepAvatar && !noPerson,
+          avatar_urls: !HIDE_KEKAL_AVATAR && keepAvatar && !noPerson ? avatarUrls : undefined,
           product: { name: pName.trim(), detail: pDetail.trim(), image_urls: pImgs.filter(Boolean).slice(0, 3) },
         }),
       });
@@ -470,30 +474,34 @@ export default function StoryboardMode({ projectId }: { projectId?: string }) {
         )}
       </div>
 
-      {/* Options — Kekal Avatar (fixed presenter face), No subtitle (text-free), No Person (product only). */}
+      {/* Options — Kekal Avatar (fixed presenter face, hidden — HIDE_KEKAL_AVATAR), No subtitle (text-free),
+          No Person (product only), Model Muslimah (tutup aurat). */}
       {productReady && (
         <div className="rounded-2xl p-4 space-y-2.5" style={box}>
-          <label className={`flex items-center gap-2 ${noPerson ? "cursor-not-allowed opacity-50" : "cursor-pointer"}`}>
-            <input type="checkbox" checked={keepAvatar && !noPerson} disabled={noPerson} onChange={(e) => setKeepAvatar(e.target.checked)} style={{ accentColor: THEME, width: 16, height: 16 }} />
-            <span className="text-[13px] font-bold text-[var(--color-text-primary)] flex items-center gap-1.5"><UserRound className="w-4 h-4" /> Kekal Avatar</span>
-            <span className="text-[10px] text-[var(--color-text-muted)]">{noPerson ? "tak perlu — No Person dipilih" : "muka presenter sama tiap frame"}</span>
-          </label>
+          {!HIDE_KEKAL_AVATAR && (
+            <label className={`flex items-center gap-2 ${noPerson ? "cursor-not-allowed opacity-50" : "cursor-pointer"}`}>
+              <input type="checkbox" checked={keepAvatar && !noPerson} disabled={noPerson} onChange={(e) => setKeepAvatar(e.target.checked)} style={{ accentColor: THEME, width: 16, height: 16 }} />
+              <span className="text-[13px] font-bold text-[var(--color-text-primary)] flex items-center gap-1.5"><UserRound className="w-4 h-4" /> Kekal Avatar</span>
+              <span className="text-[10px] text-[var(--color-text-muted)]">{noPerson ? "tak perlu — No Person dipilih" : "muka presenter sama tiap frame"}</span>
+            </label>
+          )}
           <label className="flex items-center gap-2 cursor-pointer">
             <input type="checkbox" checked={noSubtitle} onChange={(e) => setNoSubtitle(e.target.checked)} style={{ accentColor: THEME, width: 16, height: 16 }} />
             <span className="text-[13px] font-bold text-[var(--color-text-primary)] flex items-center gap-1.5"><Subtitles className="w-4 h-4" /> No subtitle</span>
             <span className="text-[10px] text-[var(--color-text-muted)]">storyboard 100% tiada text (hard rule)</span>
           </label>
-          <label className="flex items-center gap-2 cursor-pointer">
-            <input type="checkbox" checked={noPerson} onChange={(e) => setNoPerson(e.target.checked)} style={{ accentColor: THEME, width: 16, height: 16 }} />
+          {/* No Person and Model Muslimah exclude each other — ticking one greys out the other. */}
+          <label className={`flex items-center gap-2 ${muslimah ? "cursor-not-allowed opacity-50" : "cursor-pointer"}`}>
+            <input type="checkbox" checked={noPerson && !muslimah} disabled={muslimah} onChange={(e) => setNoPerson(e.target.checked)} style={{ accentColor: THEME, width: 16, height: 16 }} />
             <span className="text-[13px] font-bold text-[var(--color-text-primary)] flex items-center gap-1.5"><Package className="w-4 h-4" /> No Person — Product Only</span>
-            <span className="text-[10px] text-[var(--color-text-muted)]">tiada model/orang langsung, produk sahaja (ikut sub-style yang dipilih) — video pun sama</span>
+            <span className="text-[10px] text-[var(--color-text-muted)]">{muslimah ? "tak boleh — Model Muslimah dipilih" : "tiada model/orang langsung, produk sahaja (ikut sub-style yang dipilih) — video pun sama"}</span>
           </label>
           <label className={`flex items-center gap-2 ${noPerson ? "cursor-not-allowed opacity-50" : "cursor-pointer"}`}>
             <input type="checkbox" checked={muslimah && !noPerson} disabled={noPerson} onChange={(e) => setMuslimah(e.target.checked)} style={{ accentColor: THEME, width: 16, height: 16 }} />
             <span className="text-[13px] font-bold text-[var(--color-text-primary)] flex items-center gap-1.5"><Shirt className="w-4 h-4" /> Model Muslimah</span>
-            <span className="text-[10px] text-[var(--color-text-muted)]">{noPerson ? "tak perlu — No Person dipilih" : "tutup aurat penuh: tudung labuh tutup dada, baju longgar & tebal, tak nampak bentuk badan, hanya muka & tangan — video pun sama"}</span>
+            <span className="text-[10px] text-[var(--color-text-muted)]">{noPerson ? "tak boleh — No Person dipilih" : "tutup aurat penuh: tudung labuh tutup dada, baju longgar & tebal, tak nampak bentuk badan, hanya muka & tangan — video pun sama"}</span>
           </label>
-          {keepAvatar && !noPerson && (
+          {!HIDE_KEKAL_AVATAR && keepAvatar && !noPerson && (
             <div className="mt-3">
               <div className="flex items-center gap-2 flex-wrap">
                 {avatarUrls.map((u, i) => (
