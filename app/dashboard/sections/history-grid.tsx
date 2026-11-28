@@ -72,6 +72,10 @@ export type HistoryItem = {
   metadata?: { model?: string; name?: string; duration_mode?: string; seg1_url?: string; seg2_url?: string; [k: string]: any } | null;
 };
 
+// The "image" tab is the StoryBoard tab: Image Mode is hidden (HIDE_IMAGE_MODE in tabs/image-with-mode.tsx), so its
+// history shows storyboard grids only and the Semua / Image / Storyboard filter row is hidden. Flip both together.
+const STORYBOARD_ONLY = true;
+
 // Pretty model name for the badge under each card
 function modelLabel(item: HistoryItem): string {
   const m = item.metadata?.model || "";
@@ -368,7 +372,8 @@ export default function HistoryGrid({
   // with the old behaviour). Only relevant when tab === "fairytale".
   const [storytellingSubTab, setStorytellingSubTab] = useState<"videos" | "images" | "drafts">("videos");
   // Images tab: filter between plain images and storyboard-mode grids.
-  const [imgSubTab, setImgSubTab] = useState<"all" | "image" | "storyboard">("all");
+  // StoryBoard tab shows storyboards only (Image Mode is hidden — owner 2026-11-28): no Semua/Image/Storyboard row.
+  const [imgSubTab, setImgSubTab] = useState<"all" | "image" | "storyboard">(STORYBOARD_ONLY ? "storyboard" : "all");
   // Original Video: filter history by which model produced the row.
   const [vidModelTab, setVidModelTab] = useState<"all" | "gemini" | "gemini-flash" | "grok" | "seedance" | "veo" | "sora2">("all");
   // Viral tab sub-tab — Talking Object AI generates BOTH a banana-pro
@@ -1567,8 +1572,8 @@ export default function HistoryGrid({
         </div>
       )}
 
-      {/* Images tab: toggle between plain images and storyboard grids. */}
-      {tab === "image" && (
+      {/* Images tab: toggle between plain images and storyboard grids (hidden while the tab is StoryBoard-only). */}
+      {tab === "image" && !STORYBOARD_ONLY && (
         <div className="flex gap-1 p-1 rounded-xl bg-[var(--color-bg-card)] mb-4 max-w-sm">
           {([
             ["all", "Semua"],
