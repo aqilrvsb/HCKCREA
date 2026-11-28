@@ -5,7 +5,7 @@
 // images (nano-banana-2.1) that land in the Images history grid below.
 
 import { useEffect, useState } from "react";
-import { Loader2, Package, Sparkles, Subtitles, UserRound } from "lucide-react";
+import { Loader2, Package, Shirt, Sparkles, Subtitles, UserRound } from "lucide-react";
 import { uploadImage } from "@/lib/upload-image";
 
 type SavedProduct = {
@@ -81,6 +81,9 @@ export default function StoryboardMode({ projectId }: { projectId?: string }) {
   // No Person — Product Only: every frame (and the video made from it) shows only the product, whatever sub-style
   // is picked. Turns Kekal Avatar off — there is no presenter to lock.
   const [noPerson, setNoPerson] = useState(false);
+  // Model Muslimah — every woman shown covers her aurat (hijab over the chest, loose long opaque outfit, only face
+  // and hands). Off when No Person is on (no one to dress).
+  const [muslimah, setMuslimah] = useState(false);
   // Kekal Avatar — fixed presenter face across every human frame.
   const [keepAvatar, setKeepAvatar] = useState(false);
   const [avatarUrls, setAvatarUrls] = useState<string[]>([]);
@@ -306,6 +309,8 @@ export default function StoryboardMode({ projectId }: { projectId?: string }) {
           no_subtitle: noSubtitle ? true : undefined,
           // No Person — Product Only (no human in any frame; avatar ignored).
           no_person: noPerson ? true : undefined,
+          // Model Muslimah — tutup aurat (ignored when No Person is on).
+          muslimah: muslimah && !noPerson ? true : undefined,
           // Sent so the API can reject "Kekal Avatar ticked but no face
           // uploaded" instead of silently generating with no presenter lock.
           keep_avatar: keepAvatar && !noPerson,
@@ -482,6 +487,11 @@ export default function StoryboardMode({ projectId }: { projectId?: string }) {
             <input type="checkbox" checked={noPerson} onChange={(e) => setNoPerson(e.target.checked)} style={{ accentColor: THEME, width: 16, height: 16 }} />
             <span className="text-[13px] font-bold text-[var(--color-text-primary)] flex items-center gap-1.5"><Package className="w-4 h-4" /> No Person — Product Only</span>
             <span className="text-[10px] text-[var(--color-text-muted)]">tiada model/orang langsung, produk sahaja (ikut sub-style yang dipilih) — video pun sama</span>
+          </label>
+          <label className={`flex items-center gap-2 ${noPerson ? "cursor-not-allowed opacity-50" : "cursor-pointer"}`}>
+            <input type="checkbox" checked={muslimah && !noPerson} disabled={noPerson} onChange={(e) => setMuslimah(e.target.checked)} style={{ accentColor: THEME, width: 16, height: 16 }} />
+            <span className="text-[13px] font-bold text-[var(--color-text-primary)] flex items-center gap-1.5"><Shirt className="w-4 h-4" /> Model Muslimah</span>
+            <span className="text-[10px] text-[var(--color-text-muted)]">{noPerson ? "tak perlu — No Person dipilih" : "tutup aurat penuh: tudung labuh tutup dada, baju longgar & tebal, tak nampak bentuk badan, hanya muka & tangan — video pun sama"}</span>
           </label>
           {keepAvatar && !noPerson && (
             <div className="mt-3">

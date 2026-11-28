@@ -14,6 +14,8 @@ import {
   STORYBOARD_OUTPUT_FORMAT,
   NO_PERSON_PLAN,
   NO_PERSON_RULE,
+  MUSLIMAH_PLAN,
+  MUSLIMAH_RULE,
 } from "@/lib/storyboard-locks";
 
 export const runtime = "nodejs";
@@ -80,6 +82,9 @@ export async function POST(req: Request) {
   // No Person — Product Only: whatever sub-style is picked, no human appears (no presenter, no hands). Kekal Avatar is
   // ignored when it's on.
   const noPerson = body?.no_person === true;
+  // Model Muslimah — every woman covers her aurat (hijab over the chest, loose long opaque outfit, only face + hands).
+  // Meaningless when there is no person, so No Person wins.
+  const muslimah = body?.muslimah === true && !noPerson;
   // Sub-style PAGE (1 proven / 2 / 3 extra variety). Absent or 1 → the proven
   // spec, so all existing traffic is byte-identical.
   const subPageRaw = Number(body?.page);
@@ -210,6 +215,7 @@ export async function POST(req: Request) {
           no_cta: noCta || null,
           no_subtitle: noSubtitle || null,
           no_person: noPerson || null,
+          muslimah: muslimah || null,
           sub_page: subPage, // which sub-style page this job used (1/2/3)
           upload_status: "queued",
         },
@@ -271,7 +277,7 @@ export async function POST(req: Request) {
             ? `You are a Pening Lab storyboard specialist. Produce ONE image-generation prompt for a 9:16 storyboard GRID by following the RULES and the SUB-CATEGORY CARD below EXACTLY (its Signature must dominate ≥3–4 frames; follow its 10s beat flow and frame-by-frame guidance).\n\n${globalRules}\n\n=== SUB-CATEGORY CARD (${job.sub}, ${mainLabel}) ===\n${card}\n\n=== TASK ===\nWrite the storyboard image prompt now, assembling per the "UNIVERSAL IMAGE-PROMPT ASSEMBLY RECIPE": begin with "ONE single 9:16 storyboard grid for ONE video only.", grid spec, this card's Signature + shots as per-frame scene directions following its beat flow, Malaysian talent + local setting, product identity lock (verbatim label), ${captionClause}, neutral problem framing. ${campaignRule}Output ONLY the final image prompt, no preamble, no headings.`
             : `You write ONE image-generation prompt for a 9:16 UGC/product-ad STORYBOARD GRID (6–9 panels, full-bleed, no header/numbers/timecodes). The prompt MUST BEGIN with "ONE single 9:16 storyboard grid for ONE video only." Execute the "${job.sub}" sub-style under ${mainLabel}, Malaysian talent, ${captionClause}, product identity locked, neutral framing. ${campaignRule}Output ONLY the final image prompt.`;
       // Render-engine notes — StoryBoard draws with Nano Banana 2.1 (2026-11-20).
-      const sysPrompt = sysPromptBase + nanoBananaGuide(noSubtitle, noPerson) + (noPerson ? NO_PERSON_PLAN : "");
+      const sysPrompt = sysPromptBase + nanoBananaGuide(noSubtitle, noPerson) + (noPerson ? NO_PERSON_PLAN : "") + (muslimah ? MUSLIMAH_PLAN : "");
 
       // NO-REPEAT context: last week's concepts (this project) + this batch's so far.
       const avoidList = [...pastConcepts, ...builtInBatch].slice(-24);
@@ -279,7 +285,7 @@ export async function POST(req: Request) {
       // their ACTIONS differ; standalone grids must also differ VISUALLY.
       const dedupWhat = job.campaign
         ? `a different moment of the story — different actions, opening scene, framing and props (the campaign's shared look${noPerson ? "" : " and presenter"} stay the same)`
-        : `a different hook, opening scene, setting/location, ${noPerson ? "props and product styling" : avatarUrl ? "presenter wardrobe and styling" : "presenter (age, ethnicity — Melayu, Cina or India — hijab or not) with their own wardrobe and styling"}, light/time of day, camera framing, panel layout and colour mood`;
+        : `a different hook, opening scene, setting/location, ${noPerson ? "props and product styling" : avatarUrl ? "presenter wardrobe and styling" : muslimah ? "Muslimah presenter (age, look, hijab and modest outfit colours — always fully covering aurat)" : "presenter (age, ethnicity — Melayu, Cina or India — hijab or not) with their own wardrobe and styling"}, light/time of day, camera framing, panel layout and colour mood`;
       const dedupSection = avoidList.length
         ? `\n\n<already_used_concepts>\nThese concepts were already made for this client in the past 7 days or earlier in this batch. TikTok treats look-alike creatives on one account as duplicates and limits their reach, so this storyboard needs ${dedupWhat}. Reusing the same sub-style is fine; reusing a hook, scene or look is not.\n${avoidList.map((c, i) => `${i + 1}. ${c}`).join("\n")}\n</already_used_concepts>`
         : ``;
@@ -289,18 +295,19 @@ export async function POST(req: Request) {
       // so segments stay visually coherent.
       const visualDistinct = job.campaign
         ? ``
-        : `\n\n<art_direction>\nChoose this grid's look on purpose instead of a default template: a specific setting/location, ${noPerson ? "props and product styling (no people)" : avatarUrl ? "presenter wardrobe and styling" : "presenter (age, ethnicity — Melayu, Cina or India to suit the product — hijab or not)"}, light and time of day, camera framing, panel layout (for example 3x3, 2x3 or 2x4) and colour mood. Inside this grid keep the product packaging/label${noPerson ? "" : ` and ${avatarUrl ? "the locked presenter face" : "the one chosen presenter"}`} the same in every panel; everything else should feel freshly chosen.\n</art_direction>`;
+        : `\n\n<art_direction>\nChoose this grid's look on purpose instead of a default template: a specific setting/location, ${noPerson ? "props and product styling (no people)" : avatarUrl ? "presenter wardrobe and styling" : muslimah ? "Muslimah presenter (age, look, hijab and modest outfit colours — always covering aurat)" : "presenter (age, ethnicity — Melayu, Cina or India to suit the product — hijab or not)"}, light and time of day, camera framing, panel layout (for example 3x3, 2x3 or 2x4) and colour mood. Inside this grid keep the product packaging/label${noPerson ? "" : ` and ${avatarUrl ? "the locked presenter face" : "the one chosen presenter"}`} the same in every panel; everything else should feel freshly chosen.\n</art_direction>`;
 
       const userPrompt =
         `<brief>\nProduct: ${productName || "(unnamed)"}\nDetail: ${productDetail || "(none)"}\n` +
         (job.main === "custom" ? `Client idea: ${customIdea}\n` : `Sub-style: ${job.sub} · Category: ${mainLabel}\n`) +
         (noPerson ? `No Person — Product Only: no human in any panel (see <product_only>).\n` : ``) +
+        (muslimah ? `Model Muslimah: every woman covers her aurat fully (see <muslimah>).\n` : ``) +
         avatarLine +
         `${roleLine}\n</brief>` +
         `${dedupSection}${visualDistinct}` +
         STORYBOARD_OUTPUT_FORMAT;
 
-      let prompt = `ONE single 9:16 storyboard grid for ONE video only. A ${job.main === "custom" ? "custom-concept" : job.sub} storyboard for ${productName || "the product"}, 6-9 panels, ${noPerson ? "product only with no people" : "Malaysian talent"}, product shown clearly with exact label.`;
+      let prompt = `ONE single 9:16 storyboard grid for ONE video only. A ${job.main === "custom" ? "custom-concept" : job.sub} storyboard for ${productName || "the product"}, 6-9 panels, ${noPerson ? "product only with no people" : muslimah ? "Malaysian Muslimah talent covering her aurat (hijab over the chest, loose long modest outfit)" : "Malaysian talent"}, product shown clearly with exact label.`;
       let concept = "";
       try {
         // Sonnet 5.5 plans; a concept too close to an already-used one gets one re-ask.
@@ -334,6 +341,8 @@ export async function POST(req: Request) {
       if (noSubtitle) prompt = `${prompt}${NO_SUBTITLE_RULE}`;
       // Hard no-person rule — ONLY when the client ticked "No Person — Product Only".
       if (noPerson) prompt = `${prompt}${NO_PERSON_RULE}`;
+      // Hard tutup-aurat rule — ONLY when the client ticked "Model Muslimah".
+      if (muslimah) prompt = `${prompt}${MUSLIMAH_RULE}`;
       plans.push({ id, prompt, refImages });
       // Persist the planned prompt now so the "saved AI story" exists even
       // before the image renders (and feeds future weeks' dedup).

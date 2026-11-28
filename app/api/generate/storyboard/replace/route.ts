@@ -13,6 +13,8 @@ import {
   STORYBOARD_OUTPUT_FORMAT,
   NO_PERSON_PLAN,
   NO_PERSON_RULE,
+  MUSLIMAH_PLAN,
+  MUSLIMAH_RULE,
 } from "@/lib/storyboard-locks";
 
 export const runtime = "nodejs";
@@ -123,7 +125,9 @@ export async function POST(req: Request) {
     // Render-engine notes — storyboards are drawn by Nano Banana 2.1 (2026-11-20).
     // A "No Person — Product Only" storyboard stays person-free when replaced.
     const noPerson = meta.no_person === true;
-    const sysPrompt = sysPromptBase + nanoBananaGuide(meta.no_subtitle === true, noPerson) + (noPerson ? NO_PERSON_PLAN : "");
+    // A "Model Muslimah" storyboard keeps every woman covering her aurat when replaced.
+    const muslimah = meta.muslimah === true && !noPerson;
+    const sysPrompt = sysPromptBase + nanoBananaGuide(meta.no_subtitle === true, noPerson) + (noPerson ? NO_PERSON_PLAN : "") + (muslimah ? MUSLIMAH_PLAN : "");
 
     // NO-REPEAT: the replacement must also differ from this project's past-7-day
     // concepts (the row being replaced is already deleted above).
@@ -175,6 +179,7 @@ export async function POST(req: Request) {
     }
 
     if (noPerson) prompt = `${prompt}${NO_PERSON_RULE}`;
+    if (muslimah) prompt = `${prompt}${MUSLIMAH_RULE}`;
 
     const r = await generateImageWithCascade({ primaryModel: STORYBOARD_MODEL, prompt, aspectRatio: "9:16", imageUrls: refImages.length > 0 ? refImages : undefined });
     if (r.ok) {

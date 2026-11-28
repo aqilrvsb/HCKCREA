@@ -97,6 +97,34 @@ export const NO_PERSON_PLAN = [
   "</product_only>",
 ].join("\n");
 
+// "Model Muslimah — tutup aurat" (client toggle, 2026-11-28). Follows the Shafi'i mu'tamad position used in Malaysia:
+// a woman's aurat before non-mahram is the whole body except the face and the two hands up to the wrists, and her
+// clothing must cover it, be thick (not sheer), loose (no body shape — "tak nampak ketak"), long, with the head cover
+// drawn over the chest (An-Nur 24:31), and free of tabarruj (Al-Ahzab 33:33). Al-Albani's conditions of the
+// jilbab (Jilbab al-Mar'ah al-Muslimah) and the "clothed yet naked" hadith (Muslim 2128) are the basis of the
+// "not tight / not transparent" lines. MUSLIMAH_PLAN goes to the planner, MUSLIMAH_RULE onto the final image prompt,
+// MUSLIMAH_VIDEO into the storyboard-video prompt.
+export const MUSLIMAH_PLAN = [
+  "",
+  "",
+  "<muslimah>",
+  "MODEL MUSLIMAH — TUTUP AURAT. Every woman shown is a Muslimah who covers her aurat fully; this overrides any wardrobe, styling or \"hijab or not\" choice above, including the sub-style card. Only her face and her hands up to the wrists may show. Dress her like this in every panel:",
+  "- Head: a tudung/hijab that covers all of the hair, the ears and the neck, and drapes loosely down over the chest (no turban style, no neck showing, no hair at the forehead or sides).",
+  "- Body: a loose, long outfit that does not show the shape of the body — baju kurung, jubah or a long loose blouse past the hips with a loose long skirt or wide trousers to the ankles. Never tight, fitted, body-hugging, cropped or short.",
+  "- Fabric: thick and opaque, never sheer or see-through, and not clinging when she moves.",
+  "- Arms and legs: sleeves reach the wrists and stay there when she moves (no rolled-up sleeves); legs fully covered to the ankles; feet in socks or covered shoes.",
+  "- Style: natural, light make-up, modest jewellery, decent and polite poses and expressions — nothing glamorous, flirtatious or seductive.",
+  "- Product use: apply or show the product only on the face, the palms or the back of the hand. For body products (lotion, serum, body scrub), never uncover an arm, leg, neck or shoulder — show the texture on the hand, the product itself, or a covered-sleeve result instead.",
+  "- Other people: any other woman follows the same dress rules; any man is dressed modestly (loose clothes, no shorts) and there is no touching between men and women.",
+  "</muslimah>",
+].join("\n");
+
+export const MUSLIMAH_RULE =
+  "\n\nABSOLUTE HARD RULE — MODEL MUSLIMAH, TUTUP AURAT: every woman in every panel wears a hijab that covers all her hair, ears and neck and drapes over her chest, and a loose, long, thick, non-transparent outfit (baju kurung, jubah or long loose top with a loose long skirt or wide trousers) that does not show her body shape, with sleeves to the wrists and legs covered to the ankles. Only her face and hands may show. No tight or sheer clothing, no uncovered arms, legs, neck or hair, no glamorous or seductive styling. If a face reference photo shows her without a hijab, keep the same face and dress her this way.";
+
+export const MUSLIMAH_VIDEO =
+  "The presenter is a Muslimah who covers her aurat throughout the whole video: a hijab covering all hair, ears and neck and draping over the chest, a loose, long, thick, non-transparent outfit that never shows her body shape, sleeves to the wrists and legs covered to the ankles; only her face and hands show. She applies or shows the product only on her face, palms or the back of her hand, never uncovering an arm, leg, neck or hair. Natural light make-up, decent and polite manner.";
+
 export const NO_PERSON_RULE =
   "\n\nABSOLUTE HARD RULE — PRODUCT ONLY, NO PEOPLE: no human being may appear in any panel — no presenter, model, face, body, hands, fingers, arms, silhouette, shadow or reflection of a person. Every panel shows only the product (exactly as in the reference photos), its texture, props and the setting. The product is never held by anyone — in every panel, close-ups included, it rests on a surface or stands by itself.";
 

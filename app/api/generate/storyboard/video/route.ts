@@ -7,6 +7,7 @@ import { generateVideoWithCascade } from "@/lib/video-cascade";
 import { getGeminiRate, getGeminiFlashRate } from "@/lib/settings";
 import { hasEnoughCredits } from "@/lib/deduct";
 import { rehostToContent } from "@/lib/b2";
+import { MUSLIMAH_VIDEO } from "@/lib/storyboard-locks";
 
 export const runtime = "nodejs";
 // 300s so the after() background block (creative LLM + up to two cascade CREATE
@@ -70,6 +71,8 @@ export async function POST(req: Request) {
     : "on-screen captions short and correctly spelled";
   // "No Person — Product Only" storyboard → the video stays person-free too: product shots only, off-screen voiceover.
   const noPerson = meta.no_person === true;
+  // "Model Muslimah" storyboard → the presenter keeps covering her aurat in the video too.
+  const muslimah = meta.muslimah === true && !noPerson;
   const productName = String(meta.product_name || "");
   const productDetail = String(meta.product_detail || "");
   let productImage = (Array.isArray(meta.image_urls) ? meta.image_urls : []).filter((u: any) => typeof u === "string" && u.trim())[0] || "";
@@ -119,7 +122,7 @@ export async function POST(req: Request) {
   // OR English, dynamic). Omni keeps its original forced-Malay line untouched.
   const tail = noPerson
     ? `PRODUCT ONLY — no human appears at any moment (no presenter, model, face, body, hands, fingers, silhouette or reflection of a person); show only the product, its texture, props and the setting, with the product moving on its own. Natural Bahasa Melayu off-screen voiceover narration (no Indonesian slang), ${captionRule}, vertical 9:16, about ${duration} seconds. No on-screen medical or whitening claims.`
-    : `Malaysian presenter, natural Bahasa Melayu voiceover (no Indonesian slang), ${captionRule}, vertical 9:16, about ${duration} seconds. No on-screen medical or whitening claims.`;
+    : `${muslimah ? "Malaysian Muslimah presenter. " + MUSLIMAH_VIDEO + " " : "Malaysian presenter, "}natural Bahasa Melayu voiceover (no Indonesian slang), ${captionRule}, vertical 9:16, about ${duration} seconds. No on-screen medical or whitening claims.`;
   // Storyboard blueprint (image 1) + separate product ref (image 2). Both Omni
   // AND Seedance use this SAME two-image flow now — Seedance runs through p7
   // (PixelByte) which has no face filter, so no special-casing.
@@ -170,6 +173,7 @@ export async function POST(req: Request) {
         // choice (the prompt above already reflects it).
         no_subtitle: noSubtitle || null,
         no_person: noPerson || null,
+        muslimah: muslimah || null,
         upload_status: "queued",
       },
     })
@@ -193,7 +197,9 @@ export async function POST(req: Request) {
             `Write ONE vivid creative-direction sentence (max ~30 words) for a 15-second VERTICAL product video, matched to the given sub-style and product. ` +
             (noPerson
               ? `PRODUCT ONLY — no people, faces or hands; local Malaysian setting. Claim-safe (no medical/whitening words). Describe look, setting, props, lighting, camera motion, mood — NOT a shot list. Output ONLY the sentence.`
-              : `Malaysian talent + local setting. Claim-safe (no medical/whitening words). Describe look, talent, lighting, camera motion, mood — NOT a shot list. Output ONLY the sentence.`),
+              : muslimah
+                ? `Malaysian Muslimah talent who fully covers her aurat (hijab over the chest, loose long opaque outfit, only face and hands showing) + local setting. Claim-safe (no medical/whitening words). Describe look, talent, lighting, camera motion, mood — NOT a shot list. Output ONLY the sentence.`
+                : `Malaysian talent + local setting. Claim-safe (no medical/whitening words). Describe look, talent, lighting, camera motion, mood — NOT a shot list. Output ONLY the sentence.`),
           userPrompt: `Sub-style: ${sub} (${mainLabelOf(main)}). Product: ${productName || "(unnamed)"} — ${productDetail || "(no detail)"}.`,
           temperature: 0.9,
           maxTokens: 120,
