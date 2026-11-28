@@ -4460,10 +4460,12 @@ function HistoryCardInner({
           return (
             <button
               onClick={() => setShowPromptModal(true)}
-              className="w-full text-left text-[10px] text-[var(--color-text-secondary)] line-clamp-2 mb-2 hover:text-[var(--color-orange)] transition-colors"
+              className="block w-full text-left text-[10px] text-[var(--color-text-secondary)] mb-2 hover:text-[var(--color-orange)] transition-colors overflow-hidden"
               title={`Click to view ${activeSlide?.id === "seg_1" ? "Seg 2" : ""} full prompt`.trim()}
             >
-              {activePrompt}
+              {/* The 2-line clamp sits on an inner span: mobile browsers (iOS Safari) ignore -webkit-line-clamp on a
+                  <button>, so phones showed the whole prompt and every card grew very tall. */}
+              <span className="line-clamp-2 break-words">{activePrompt}</span>
             </button>
           );
         })()}
