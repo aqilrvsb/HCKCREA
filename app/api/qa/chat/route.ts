@@ -5,6 +5,7 @@ import { getUnifiedKnowledge, type QATab } from "@/lib/qa-knowledge";
 import {
   parseModelSetting,
   providerCreds,
+  expandKeyedSlots,
   type ProviderSlot,
 } from "@/lib/openrouter";
 
@@ -120,9 +121,9 @@ export async function POST(req: Request) {
   // success; bubbles up the last error if every attempt fails.
   let lastError = "All providers exhausted (qa)";
   for (const layer of layers) {
-    const chain: ProviderSlot[] = [layer.main, ...layer.fallbacks];
+    const chain: ProviderSlot[] = expandKeyedSlots([layer.main, ...layer.fallbacks], s);
     for (const slot of chain) {
-      const { base, key } = await providerCreds(slot.provider, s);
+      const { base, key } = await providerCreds(slot.provider, s, slot.keyIndex);
       if (!base || !key) {
         lastError = `${slot.provider} not configured`;
         continue;

@@ -20,7 +20,7 @@
 
 import { createAdminClient } from "@/lib/supabase/admin";
 import { getSettings } from "@/lib/settings";
-import { orChatVision, parseModelSetting, providerCreds } from "@/lib/openrouter";
+import { orChatVision, parseModelSetting, providerCreds, expandKeyedSlots } from "@/lib/openrouter";
 
 // ──────────────────────────────────────────────────────────────────────────
 // Types
@@ -519,8 +519,8 @@ export async function runAgentTurn(opts: LoopOpts): Promise<LoopResult> {
   if (parsedModel) {
     // main + every fallback, resolved to real creds — orChatWithTools tries
     // them in order so a slow/hung primary (code28) falls back to the next.
-    for (const slot of [parsedModel.main, ...parsedModel.fallbacks]) {
-      const creds = await providerCreds(slot.provider, settings);
+    for (const slot of expandKeyedSlots([parsedModel.main, ...parsedModel.fallbacks], settings)) {
+      const creds = await providerCreds(slot.provider, settings, slot.keyIndex);
       if (creds.base && creds.key) {
         attemptsText.push({ base: creds.base, key: creds.key, model: slot.model, provider: slot.provider });
       }

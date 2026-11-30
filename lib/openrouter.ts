@@ -108,7 +108,44 @@ function logChatUsage(opts: {
 export type ProviderSlot = {
   provider: Provider;
   model: string;
+  /** Which of the provider's keys to use (code28 has several — one per account-pool group). Default 0. */
+  keyIndex?: number;
 };
+
+/** code28 keys in fallback order. Each key is set to a different code28 group (a separate Kiro account pool: 80 ms /
+ *  90 ms / 95 ms "lapse" pools, then the pricier "claude special offer" group), so when one pool has no free account
+ *  ("当前号池渠道暂时无可用资源", "No available accounts" — 2026-11-28..30) the next key's pool usually does.
+ *  app_settings.code28_key = { key, keys?: string[] }; `key` alone still works. */
+export function code28Keys(cache: Record<string, any>): string[] {
+  const v = cache.code28_key || {};
+  const list = (Array.isArray(v.keys) ? v.keys : []).map((k: any) => String(k || "").trim()).filter(Boolean);
+  if (list.length) return list;
+  const one = String(v.key || "").trim();
+  return one ? [one] : [];
+}
+
+/** Expand each code28 slot into one slot per code28 key (same model, keyIndex 0..n-1), so the cascade walks every
+ *  account pool before the next provider. A model+key pair already in the chain (e.g. code28 again in model_auto)
+ *  is not repeated. Other providers pass through unchanged. */
+export function expandKeyedSlots(slots: ProviderSlot[], cache: Record<string, any>): ProviderSlot[] {
+  const n = code28Keys(cache).length;
+  if (n <= 1) return slots;
+  const seen = new Set<string>();
+  const out: ProviderSlot[] = [];
+  for (const slot of slots) {
+    if (slot.provider !== "code28") {
+      out.push(slot);
+      continue;
+    }
+    for (let i = 0; i < n; i++) {
+      const id = `${slot.model}#${i}`;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      out.push({ ...slot, keyIndex: i });
+    }
+  }
+  return out;
+}
 
 type ModelSettingValue = {
   // Current shape (v3) — variadic fallbacks array
@@ -295,7 +332,8 @@ async function callProvider(opts: {
 // can surface a clean "not configured" error.
 export async function providerCreds(
   provider: Provider,
-  cache: Record<string, any>
+  cache: Record<string, any>,
+  keyIndex = 0
 ): Promise<{ base: string; key: string }> {
   if (provider === "openrouter") {
     return {
@@ -328,9 +366,11 @@ export async function providerCreds(
   if (provider === "code28") {
     // code28 (new-api relay), key in group claude-kiro-超低价版(80缓) — Motion / CLIPPER's main since 2026-11-20,
     // with DragonAPI as the fallback slots. Its Kiro channel adds a ~600-token hidden system prompt (DragonAPI ~850).
+    // Several keys (one per account-pool group) — keyIndex picks one; see code28Keys / expandKeyedSlots.
+    const keys = code28Keys(cache);
     return {
       base: "https://code28.ccwu.cc/v1",
-      key: String(cache.code28_key?.key || ""),
+      key: keys[keyIndex] || keys[0] || "",
     };
   }
   return { base: "", key: "" };
@@ -550,9 +590,9 @@ export async function orChat(opts: {
   // fails return the last error so the caller surfaces something concrete.
   const trace: CascadeAttempt[] = [];
   const r = await runCascade(
-    layers.flatMap((l) => [l.main, ...l.fallbacks]),
+    expandKeyedSlots(layers.flatMap((l) => [l.main, ...l.fallbacks]), s),
     async (slot, timeoutMs, signal) => {
-      const { base, key } = await providerCreds(slot.provider, s);
+      const { base, key } = await providerCreds(slot.provider, s, slot.keyIndex);
       return callProvider({
         provider: slot.provider,
         model: slot.model,
@@ -651,9 +691,9 @@ export async function orChatVision(opts: {
 
   const trace: CascadeAttempt[] = [];
   const r = await runCascade(
-    layers.flatMap((l) => [l.main, ...l.fallbacks]),
+    expandKeyedSlots(layers.flatMap((l) => [l.main, ...l.fallbacks]), s),
     async (slot, timeoutMs, signal) => {
-      const { base, key } = await providerCreds(slot.provider, s);
+      const { base, key } = await providerCreds(slot.provider, s, slot.keyIndex);
       return callProvider({
         provider: slot.provider,
         model: slot.model,

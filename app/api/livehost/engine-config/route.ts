@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { getSetting, getSettings } from "@/lib/settings";
-import { parseModelSetting, providerCreds, type Provider } from "@/lib/openrouter";
+import { parseModelSetting, providerCreds, expandKeyedSlots, type Provider } from "@/lib/openrouter";
 
 export const dynamic = "force-dynamic";
 
@@ -25,8 +25,8 @@ export async function GET(req: Request) {
 
   const cache = await getSettings(["or_base", "or_key", "p4_key", "dragon_key", "code28_key"]);
   const slots: { base: string; key: string; model: string; provider: string }[] = [];
-  for (const slot of [parsed.main, ...parsed.fallbacks]) {
-    const creds = await providerCreds(slot.provider, cache);
+  for (const slot of expandKeyedSlots([parsed.main, ...parsed.fallbacks], cache)) {
+    const creds = await providerCreds(slot.provider, cache, slot.keyIndex);
     if (creds.base && creds.key) {
       slots.push({ base: creds.base, key: creds.key, model: slot.model, provider: slot.provider });
     }
