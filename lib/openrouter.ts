@@ -124,12 +124,29 @@ export function code28Keys(cache: Record<string, any>): string[] {
   return one ? [one] : [];
 }
 
-/** Expand each code28 slot into one slot per code28 key (same model, keyIndex 0..n-1), so the cascade walks every
- *  account pool before the next provider. A model+key pair already in the chain (e.g. code28 again in model_auto)
- *  is not repeated. Other providers pass through unchanged. */
+// A code28 pool that answered "no free account" is skipped for a while. code28 does not refuse fast: it retries
+// inside for up to ~30 s before answering 500 "当前号池渠道暂时无可用资源", so on 2026-11-30 (20:34–20:37 MYT) every
+// Motion call spent ~1.5 min on the three empty Kiro pools before reaching the one that worked, and the video ran out
+// of time. A pool that fails like that goes to the back of the line for POOL_COOLDOWN_MS; a success puts it back.
+// In-memory per server instance (one Motion job's calls share the instance) — good enough, no DB round trip.
+const POOL_COOLDOWN_MS = 5 * 60_000;
+const POOL_EMPTY = /无可用资源|no available (accounts|channel)|号池|请重试|status_code=50[023]|\b50[023]\b/i;
+const code28Cooling = new Map<number, number>(); // keyIndex → until (epoch ms)
+export function noteCode28Result(keyIndex: number | undefined, ok: boolean, error?: string): void {
+  const i = keyIndex ?? 0;
+  if (ok) code28Cooling.delete(i);
+  else if (error && POOL_EMPTY.test(error)) code28Cooling.set(i, Date.now() + POOL_COOLDOWN_MS);
+}
+const code28Cool = (i: number) => (code28Cooling.get(i) ?? 0) > Date.now();
+
+/** Expand each code28 slot into one slot per code28 key (same model), so the cascade walks every account pool
+ *  before the next provider. Cheapest first (the order of code28_key.keys); a pool in its cooldown moves behind the
+ *  healthy ones (still tried last, never dropped). A model+key pair already in the chain (e.g. code28 again in
+ *  model_auto) is not repeated. Other providers pass through unchanged. */
 export function expandKeyedSlots(slots: ProviderSlot[], cache: Record<string, any>): ProviderSlot[] {
   const n = code28Keys(cache).length;
   if (n <= 1) return slots;
+  const order = [...Array(n).keys()].sort((a, b) => Number(code28Cool(a)) - Number(code28Cool(b)) || a - b);
   const seen = new Set<string>();
   const out: ProviderSlot[] = [];
   for (const slot of slots) {
@@ -137,7 +154,7 @@ export function expandKeyedSlots(slots: ProviderSlot[], cache: Record<string, an
       out.push(slot);
       continue;
     }
-    for (let i = 0; i < n; i++) {
+    for (const i of order) {
       const id = `${slot.model}#${i}`;
       if (seen.has(id)) continue;
       seen.add(id);
@@ -393,8 +410,11 @@ async function runCascade(
   },
 ): Promise<ChatResult> {
   const end = Math.min(o.deadline ?? Infinity, currentDeadline() ?? Infinity);
-  const record = (slot: ProviderSlot, r: ChatResult, t0: number) =>
+  const record = (slot: ProviderSlot, r: ChatResult, t0: number) => {
+    // A code28 pool that just said "no free account" is put behind the others for a few minutes (see expandKeyedSlots).
+    if (slot.provider === "code28") noteCode28Result(slot.keyIndex, r.ok, r.error);
     o.trace?.push({ provider: slot.provider, model: slot.model, ok: r.ok, error: r.ok ? undefined : r.error, ms: Date.now() - t0 });
+  };
   // A pooled relay's request can stall silently (one upstream account hangs): when the caller set no per-attempt
   // timeout, cap it so the next provider still gets its turn instead of the whole call hanging.
   const slotTimeout = (slot: ProviderSlot) => o.timeoutMs ?? (POOLED_PROVIDERS.has(slot.provider) ? POOLED_DEFAULT_TIMEOUT_MS : undefined);
