@@ -43,10 +43,10 @@ const attemptBudget = (timeoutMs: number | undefined, end: number): number | und
   return timeoutMs ? Math.min(timeoutMs, left) : left;
 };
 
-export type Provider = "openrouter" | "grsai" | "dragon" | "code28";
+export type Provider = "openrouter" | "grsai" | "dragon" | "code28" | "toapis";
 /** A stored provider name → a known Provider (anything unknown = openrouter). */
 export const asProvider = (p: unknown): Provider =>
-  p === "grsai" || p === "dragon" || p === "code28" ? p : "openrouter";
+  p === "grsai" || p === "dragon" || p === "code28" || p === "toapis" ? p : "openrouter";
 /** Relays over a pool of upstream Claude accounts (Kiro): a stalled request is rescued by sending the same model again. */
 const POOLED_PROVIDERS = new Set<Provider>(["dragon", "code28"]);
 /** Per-attempt cap on a pooled relay when the caller gives none (8k tokens of Sonnet 5.5 finish well inside it). */
@@ -390,6 +390,14 @@ export async function providerCreds(
       key: keys[keyIndex] || keys[0] || "",
     };
   }
+  if (provider === "toapis") {
+    // ToAPIs (the P10 video provider) also serves Claude: claude-sonnet-5-5 (~7× code28 per call) and
+    // claude-sonnet-5-5-official (Anthropic direct, ~20× code28, no account pool). Used as the LAST Sonnet fallback for
+    // Motion / CLIPPER (owner 2026-11-30: clients tired of failures) — only reached when every code28 pool and
+    // DragonAPI fail. Same key as video (app_settings.toapis_key).
+    const base = String(cache.toapis_key?.base || "https://toapis.com/v1").replace(/\/+$/, "").replace(/\/v1$/, "");
+    return { base: `${base}/v1`, key: String(cache.toapis_key?.key || "") };
+  }
   return { base: "", key: "" };
 }
 
@@ -557,7 +565,7 @@ export async function orChat(opts: {
   const requestedKey = opts.modelKey || "model_auto";
   // Fetch all credential keys + the requested model key + model_auto
   // fallback in ONE round-trip. getSettings batches these via cache.
-  const fetchKeys = ["or_base", "or_key", "p4_key", "dragon_key", "code28_key", requestedKey];
+  const fetchKeys = ["or_base", "or_key", "p4_key", "dragon_key", "code28_key", "toapis_key", requestedKey];
   if (requestedKey !== "model_auto") fetchKeys.push("model_auto");
   // model_editor_text is an OPT-IN override. When admin hasn't set it the
   // Editor must behave exactly as before — i.e. fall through to
@@ -679,7 +687,7 @@ export async function orChatVision(opts: {
   stream?: boolean;
 }): Promise<{ ok: boolean; content?: string; finishReason?: string; error?: string }> {
   const requestedKey = opts.modelKey || "model_clone";
-  const fetchKeys = ["or_base", "or_key", "p4_key", "dragon_key", "code28_key", requestedKey];
+  const fetchKeys = ["or_base", "or_key", "p4_key", "dragon_key", "code28_key", "toapis_key", requestedKey];
   if (requestedKey !== "model_auto") fetchKeys.push("model_auto");
   const s = await getSettings(fetchKeys);
 
