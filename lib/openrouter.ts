@@ -163,29 +163,27 @@ export function noteCode28Result(keyIndex: number | undefined, ok: boolean, erro
 const code28Cool = (i: number, cache?: Record<string, any>) =>
   Math.max(code28Cooling.get(i) ?? 0, Number(cache?.[`code28_cooldown_${i}`]?.until) || 0) > Date.now();
 
-/** Expand each code28 slot into one slot per code28 key (same model), so the cascade walks every account pool
- *  before the next provider. Cheapest first (the order of code28_key.keys); a pool in its cooldown moves behind the
- *  healthy ones (still tried last, never dropped). A model+key pair already in the chain (e.g. code28 again in
- *  model_auto) is not repeated. Other providers pass through unchanged. */
+/** The chain exactly as configured — owner's rule 2026-11-30: "aia → DragonAPI → aia special → ToAPIs, only this".
+ *  A code28 slot uses the key it names (keyIndex; none = key 0, the cheapest "aia"); no extra keys are added. A code28
+ *  pool that just said "no free account" (cooldown, shared across servers) moves to the END of the chain instead of
+ *  being tried first, so a video doesn't lose ~30 s per call on an empty pool; it is still tried last, never dropped.
+ *  The same model+key twice in one chain (e.g. code28 again in model_auto) is kept once. */
 export function expandKeyedSlots(slots: ProviderSlot[], cache: Record<string, any>): ProviderSlot[] {
-  const n = code28Keys(cache).length;
-  if (n <= 1) return slots;
-  const order = [...Array(n).keys()].sort((a, b) => Number(code28Cool(a, cache)) - Number(code28Cool(b, cache)) || a - b);
   const seen = new Set<string>();
-  const out: ProviderSlot[] = [];
+  const healthy: ProviderSlot[] = [];
+  const cooling: ProviderSlot[] = [];
   for (const slot of slots) {
     if (slot.provider !== "code28") {
-      out.push(slot);
+      healthy.push(slot);
       continue;
     }
-    for (const i of order) {
-      const id = `${slot.model}#${i}`;
-      if (seen.has(id)) continue;
-      seen.add(id);
-      out.push({ ...slot, keyIndex: i });
-    }
+    const i = slot.keyIndex ?? 0;
+    const id = `${slot.model}#${i}`;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    (code28Cool(i, cache) ? cooling : healthy).push({ ...slot, keyIndex: i });
   }
-  return out;
+  return [...healthy, ...cooling];
 }
 
 type ModelSettingValue = {
@@ -216,11 +214,15 @@ export type ParsedModel = {
 export function parseModelSetting(raw: any): ParsedModel | null {
   if (!raw) return null;
   const v = raw as ModelSettingValue;
+  // keyIndex (optional) = which of the provider's keys this slot uses — code28 has one key per account pool, and a
+  // chain can name them, e.g. code28 #0 (aia) → DragonAPI → code28 #3 (aia special) → ToAPIs.
+  const keyOf = (s: any) => (Number.isInteger(s?.keyIndex) && s.keyIndex >= 0 ? { keyIndex: s.keyIndex as number } : {});
   const toSlot = (s: any): ProviderSlot | null =>
     s && s.model
       ? {
           provider: asProvider(s.provider),
           model: String(s.model),
+          ...keyOf(s),
         }
       : null;
 
@@ -229,6 +231,7 @@ export function parseModelSetting(raw: any): ParsedModel | null {
     const main: ProviderSlot = {
       provider: asProvider(v.main.provider),
       model: String(v.main.model),
+      ...keyOf(v.main),
     };
     const fallbacks: ProviderSlot[] = [];
     if (Array.isArray(v.fallbacks)) {
