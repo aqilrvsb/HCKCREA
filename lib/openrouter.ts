@@ -131,13 +131,37 @@ export function code28Keys(cache: Record<string, any>): string[] {
 // In-memory per server instance (one Motion job's calls share the instance) — good enough, no DB round trip.
 const POOL_COOLDOWN_MS = 5 * 60_000;
 const POOL_EMPTY = /无可用资源|no available (accounts|channel)|号池|请重试|status_code=50[023]|\b50[023]\b/i;
-const code28Cooling = new Map<number, number>(); // keyIndex → until (epoch ms)
+const code28Cooling = new Map<number, number>(); // keyIndex → until (epoch ms), this instance
+// Shared across Vercel instances through app_settings rows `code28_cooldown_<i>` = { until }: every Motion step can
+// land on a fresh instance, and the in-memory note alone let each one walk the empty pools again (2026-11-30 20:41–
+// 20:48 MYT: ~225 "无可用资源" on aia/aia2/aia3, two re-run videos still timed out). Read through getSettings (60 s TTL).
+const MAX_CODE28_KEYS = 8;
+export const CODE28_COOLDOWN_KEYS = [...Array(MAX_CODE28_KEYS).keys()].map((i) => `code28_cooldown_${i}`);
+function writeCooldown(i: number, until: number): void {
+  void (async () => {
+    try {
+      await createAdminClient()
+        .from("app_settings")
+        .upsert({ key: `code28_cooldown_${i}`, value: { until }, updated_at: new Date().toISOString() }, { onConflict: "key" });
+    } catch { /* best effort — the in-memory note still works on this instance */ }
+  })();
+}
 export function noteCode28Result(keyIndex: number | undefined, ok: boolean, error?: string): void {
   const i = keyIndex ?? 0;
-  if (ok) code28Cooling.delete(i);
-  else if (error && POOL_EMPTY.test(error)) code28Cooling.set(i, Date.now() + POOL_COOLDOWN_MS);
+  const wasCooling = (code28Cooling.get(i) ?? 0) > Date.now();
+  if (ok) {
+    if (code28Cooling.has(i)) {
+      code28Cooling.delete(i);
+      writeCooldown(i, 0); // the pool answers again → back to its cheapest-first place everywhere
+    }
+  } else if (error && POOL_EMPTY.test(error)) {
+    const until = Date.now() + POOL_COOLDOWN_MS;
+    code28Cooling.set(i, until);
+    if (!wasCooling) writeCooldown(i, until); // one write per pool per cooldown window on this instance
+  }
 }
-const code28Cool = (i: number) => (code28Cooling.get(i) ?? 0) > Date.now();
+const code28Cool = (i: number, cache?: Record<string, any>) =>
+  Math.max(code28Cooling.get(i) ?? 0, Number(cache?.[`code28_cooldown_${i}`]?.until) || 0) > Date.now();
 
 /** Expand each code28 slot into one slot per code28 key (same model), so the cascade walks every account pool
  *  before the next provider. Cheapest first (the order of code28_key.keys); a pool in its cooldown moves behind the
@@ -146,7 +170,7 @@ const code28Cool = (i: number) => (code28Cooling.get(i) ?? 0) > Date.now();
 export function expandKeyedSlots(slots: ProviderSlot[], cache: Record<string, any>): ProviderSlot[] {
   const n = code28Keys(cache).length;
   if (n <= 1) return slots;
-  const order = [...Array(n).keys()].sort((a, b) => Number(code28Cool(a)) - Number(code28Cool(b)) || a - b);
+  const order = [...Array(n).keys()].sort((a, b) => Number(code28Cool(a, cache)) - Number(code28Cool(b, cache)) || a - b);
   const seen = new Set<string>();
   const out: ProviderSlot[] = [];
   for (const slot of slots) {
@@ -565,7 +589,7 @@ export async function orChat(opts: {
   const requestedKey = opts.modelKey || "model_auto";
   // Fetch all credential keys + the requested model key + model_auto
   // fallback in ONE round-trip. getSettings batches these via cache.
-  const fetchKeys = ["or_base", "or_key", "p4_key", "dragon_key", "code28_key", "toapis_key", requestedKey];
+  const fetchKeys = ["or_base", "or_key", "p4_key", "dragon_key", "code28_key", "toapis_key", ...CODE28_COOLDOWN_KEYS, requestedKey];
   if (requestedKey !== "model_auto") fetchKeys.push("model_auto");
   // model_editor_text is an OPT-IN override. When admin hasn't set it the
   // Editor must behave exactly as before — i.e. fall through to
@@ -687,7 +711,7 @@ export async function orChatVision(opts: {
   stream?: boolean;
 }): Promise<{ ok: boolean; content?: string; finishReason?: string; error?: string }> {
   const requestedKey = opts.modelKey || "model_clone";
-  const fetchKeys = ["or_base", "or_key", "p4_key", "dragon_key", "code28_key", "toapis_key", requestedKey];
+  const fetchKeys = ["or_base", "or_key", "p4_key", "dragon_key", "code28_key", "toapis_key", ...CODE28_COOLDOWN_KEYS, requestedKey];
   if (requestedKey !== "model_auto") fetchKeys.push("model_auto");
   const s = await getSettings(fetchKeys);
 
