@@ -124,6 +124,8 @@ function modelLabel(item: HistoryItem): string {
   const providerSuffix =
     /^P[1-7]/.test(slotLabel) ? ` • ${slotLabel}` : "";
 
+  // 🎐 Goyang (Original Video): Veo 3.1 Lite under the hood, shown by its feature name.
+  if ((item.metadata as any)?.modelChoice === "goyang") return "🎐 Goyang" + providerSuffix;
   if (item.type === "fairytale-scene") {
     // Storytelling scene image — show model + provider so it's
     // obvious whether the scene came from Crun (P2) or Mountsea (P3).

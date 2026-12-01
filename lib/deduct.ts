@@ -44,6 +44,7 @@ export type PriceModelHint =
   | "sora2"
   | "gemini"
   | "gemini-flash"
+  | "goyang"
   | "motion";
 
 // What rate applies for the given user + reason. Per-model rates
@@ -103,6 +104,11 @@ async function basePriceFor(
     // Gemini Omni Flash 1.1 — PER-SECOND rate (settle multiplies × duration).
     const { getGeminiFlashRate } = await import("@/lib/settings");
     return await getGeminiFlashRate();
+  }
+  if (modelHint === "goyang") {
+    // Goyang (hand-held product sway, Veo 3.1 Lite) — flat per video.
+    const { getGoyangRate } = await import("@/lib/settings");
+    return await getGoyangRate();
   }
   if (modelHint === "motion") {
     // Motion (Buat Iklan + Edit Video) — PER-SECOND rate of the output video

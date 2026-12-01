@@ -50,6 +50,8 @@ function inferModelHint(model?: string | null): PriceModelHint | undefined {
   // Flash checked BEFORE plain gemini-omni (its id also contains "gemini-omni").
   if (m.includes("gemini-omni-flash") || m.includes("gemini-flash")) return "gemini-flash";
   if (m.includes("gemini-omni")) return "gemini";
+  // Goyang runs on Veo 3.1 Lite but has its own flat price — claimed BEFORE the broader "veo" match.
+  if (m.includes("veo3.1-lite") || m.includes("goyang")) return "goyang";
   if (m.includes("veo")) return "veo";
   if (m.includes("nano-banana") || m.includes("banana")) return "banana_pro";
   if (m.includes("gpt-image")) return "gpt_image";
@@ -438,6 +440,26 @@ async function tryAutoRetry(
   const meta = (hist.metadata || {}) as Record<string, any>;
   const retryCount = Number(meta.retry_count || 0);
   if (!hist.prompt) return false;
+
+  // Goyang (Original Video → 🎐 Goyang): re-fire Veo 3.1 Lite from the SAME start frame — never the generic video
+  // cascade (its model / pool don't apply). 3 attempts in all, like every other ToAPIs row. Free until it succeeds.
+  if (meta.modelChoice === "goyang") {
+    if (retryCount >= 2 || !meta.start_frame_url) return false;
+    const { data: claimed } = await admin
+      .from("history")
+      .update({ status: "pending", task_id: null, error_message: null, metadata: { ...meta, retry_count: retryCount + 1, last_retry_error: errMsg.slice(0, 300), retried_at: new Date().toISOString() } })
+      .eq("id", hist.id)
+      .eq("status", "failed") // settle marks the row failed before calling here — atomic gate like the generic path
+      .select("id");
+    if (!claimed?.length) return false;
+    const { fireGoyangVideo } = await import("@/lib/goyang");
+    const r = await fireGoyangVideo(hist.id);
+    if (!r.ok) {
+      await admin.from("history").update({ status: "failed", error_message: r.error || errMsg }).eq("id", hist.id);
+      return false;
+    }
+    return true;
+  }
 
   // Determine the row's cascade asset so we can read the right fallback
   // pool to compute the per-row retry cap. Same detection rules used by

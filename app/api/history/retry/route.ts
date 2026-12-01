@@ -155,6 +155,18 @@ export async function POST(req: Request) {
   const meta = (row.metadata || {}) as Record<string, any>;
   const refImage = row.reference_url || "";
 
+  // A failed GOYANG row (Original Video → 🎐 Goyang) re-runs Goyang: Veo 3.1 Lite from its saved start frame, or the
+  // start frame first if it never got one. Never the generic video cascade. Charged at settle only if it succeeds.
+  if (meta.modelChoice === "goyang") {
+    await admin
+      .from("history")
+      .update({ metadata: { ...meta, retry_count: 0, retried_at: new Date().toISOString(), last_retry_error: null } })
+      .eq("id", row.id);
+    const { runGoyang } = await import("@/lib/goyang");
+    after(() => runGoyang(row.id));
+    return NextResponse.json({ ok: true, history_id: row.id, task_id: null, goyang: true });
+  }
+
   // A failed MERGE row ("Merge of N clips") re-runs the MERGE — never the AI video cascade. Sending its prompt to the
   // cascade made an unrelated Grok clip and charged for it (yasierboys, 2026-11-22). Free, like the first run.
   if (Array.isArray(meta.merged_from) && meta.merged_from.length >= 2) {

@@ -34,6 +34,9 @@ export type P10StatusResult = {
 
 export const P10_OMNI_MODEL = "gemini-omni-1.2-flash-preview";
 export const P10_GROK_MODEL = "grok-video-1.5";
+// Veo 3.1 Lite — Original Video "🎐 Goyang" (hand-held product sway). POST /v1/videos/generations, fixed 8 s,
+// 720p, 9:16 | 16:9, image_urls[0] = the start frame (mode "frame"). $0.07 per video (measured 2026-12-01).
+export const P10_VEO_LITE_MODEL = "veo3.1-lite";
 
 async function p10Config(): Promise<{ base: string; key: string }> {
   const s = await getSetting<{ key?: string; base?: string }>("toapis_key");
@@ -42,8 +45,9 @@ async function p10Config(): Promise<{ base: string; key: string }> {
 }
 
 /** Which ToAPIs model a cascade model id maps to (null = not served on p10). */
-export function p10ModelFor(model: string | undefined): "omni" | "grok" | null {
+export function p10ModelFor(model: string | undefined): "omni" | "grok" | "veo-lite" | null {
   const m = String(model || "").toLowerCase();
+  if (m.includes("veo3.1-lite") || m.includes("goyang")) return "veo-lite";
   if (m.includes("grok")) return "grok";
   if (m.includes("gemini") || m.includes("omni")) return "omni";
   return null;
@@ -85,7 +89,7 @@ export async function p10CreateVideo(input: {
   const { base, key } = await p10Config();
   if (!key) return { ok: false, error: "P10 key not configured", provider: "p10" };
   const kind = p10ModelFor(input.model);
-  if (!kind) return { ok: false, error: `P10 serves only Omni 1.2 and Grok 1.5, not "${input.model}"`, provider: "p10" };
+  if (!kind) return { ok: false, error: `P10 serves only Omni 1.2, Grok 1.5 and Veo 3.1 Lite, not "${input.model}"`, provider: "p10" };
   if (input.refVideoUrl) return { ok: false, error: "P10 does not accept a reference video", provider: "p10" };
 
   const refs = (input.imageUrls || []).filter((u) => typeof u === "string" && /^https?:\/\//i.test(u.trim())).map((u) => u.trim());
@@ -96,7 +100,12 @@ export async function p10CreateVideo(input: {
 
   let path: string;
   let body: Record<string, any>;
-  if (kind === "omni") {
+  if (kind === "veo-lite") {
+    // Goyang: one start frame (the Nano Banana product-in-hand shot), fixed 8 s, 720p.
+    if (!refs.length) return { ok: false, error: "Goyang needs a start frame image", provider: "p10" };
+    path = "/v1/videos/generations";
+    body = { model: P10_VEO_LITE_MODEL, prompt, duration: 8, aspect_ratio: aspect, resolution: "720p", image_urls: refs.slice(0, 1) };
+  } else if (kind === "omni") {
     path = "/v1/videos";
     body = {
       model: P10_OMNI_MODEL,

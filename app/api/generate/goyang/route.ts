@@ -1,0 +1,77 @@
+import { NextResponse, after } from "next/server";
+import { isTabAllowedForUser } from "@/lib/partner-tab-gate";
+import { createClient } from "@/lib/supabase/server";
+import { createAdminClient } from "@/lib/supabase/admin";
+import { hasEnoughCredits, priceFor } from "@/lib/deduct";
+import { goyangMotionPrompt, runGoyang } from "@/lib/goyang";
+import { P10_VEO_LITE_MODEL } from "@/lib/p10";
+
+export const runtime = "nodejs";
+// The start frame (Nano Banana) is drawn and waited for inside after() before Veo is fired — give it room.
+export const maxDuration = 300;
+export const dynamic = "force-dynamic";
+
+// POST /api/generate/goyang { image_urls: string[1..3], product_name?, vibe?, aspect_ratio?, project_id? }
+// Original Video → 🎐 Goyang: a hand gently sways the client's product, 8 s, silent (lib/goyang.ts). One History card;
+// charged flat rate_goyang only when the video is done (settle).
+export async function POST(req: Request) {
+  const sb = await createClient();
+  const { data: { user } } = await sb.auth.getUser();
+  if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  if (!(await isTabAllowedForUser(user.id, "original-video"))) {
+    return NextResponse.json({ error: "Tab ini tidak tersedia untuk akaun anda." }, { status: 403 });
+  }
+
+  const body = await req.json().catch(() => ({}));
+  const imageUrls: string[] = (Array.isArray(body?.image_urls) ? body.image_urls : [])
+    .map((u: unknown) => String(u ?? "").trim())
+    .filter((u: string) => /^https?:\/\/\S+$/i.test(u))
+    .slice(0, 3);
+  if (imageUrls.length === 0) {
+    return NextResponse.json({ error: "Upload sekurang-kurangnya 1 gambar produk." }, { status: 400 });
+  }
+  const productName = String(body?.product_name ?? "").replace(/\s+/g, " ").trim().slice(0, 120);
+  const vibe = String(body?.vibe ?? "").replace(/\s+/g, " ").trim().slice(0, 400);
+  const aspectRatio = body?.aspect_ratio === "16:9" ? "16:9" : "9:16";
+  const projectId = body?.project_id ? String(body.project_id) : null;
+
+  const cost = Number((await priceFor(user.id, "cinema", "goyang")).toFixed(4));
+  if (!(await hasEnoughCredits(user.id, cost))) {
+    return NextResponse.json({ error: `Kredit tak cukup (perlu RM ${cost.toFixed(2)}). Top up dulu.`, needed: cost }, { status: 402 });
+  }
+
+  const admin = createAdminClient();
+  const { data: hist, error } = await admin
+    .from("history")
+    .insert({
+      user_id: user.id,
+      project_id: projectId,
+      type: "video",
+      tab: "original-video",
+      status: "pending",
+      prompt: goyangMotionPrompt(productName, vibe),
+      reference_url: imageUrls[0],
+      task_id: null,
+      duration: 8,
+      cost,
+      metadata: {
+        modelChoice: "goyang",
+        model: P10_VEO_LITE_MODEL,
+        featureType: "original-video",
+        imageMode: "frame",
+        aspectRatio,
+        resolution: "720p",
+        image_urls: imageUrls,
+        product_name: productName || null,
+        vibe: vibe || null,
+        goyang_stage: "queued",
+        upload_status: "queued",
+      },
+    })
+    .select("id")
+    .single();
+  if (error || !hist) return NextResponse.json({ error: "DB insert gagal", detail: error?.message }, { status: 500 });
+
+  after(() => runGoyang(hist.id));
+  return NextResponse.json({ ok: true, history_id: hist.id, cost });
+}

@@ -370,6 +370,14 @@ export async function getGeminiRate(durationMode: "10" = "10"): Promise<number> 
   return await getVeoRate("8");
 }
 
+// Goyang (Original Video → 🎐 Goyang): hand-held product sway, Nano Banana start frame + Veo 3.1 Lite 8 s on ToAPIs.
+// Flat per video. Cost ≈ $0.08 (video $0.07 measured 2026-12-01 + start frame). Admin sets rate_goyang.per_video.
+export async function getGoyangRate(): Promise<number> {
+  const v = await getSetting<any>("rate_goyang");
+  const n = Number(v?.per_video);
+  return Number.isFinite(n) && n > 0 ? n : 0.7;
+}
+
 // Gemini Omni Flash 1.1 — PER-SECOND rate. Unlike the (fixed-10s, flat)
 // GeminiOmni above, Flash duration is selectable (4/6/8/10), so cost =
 // per_second × duration, recomputed at settle. Admin sets

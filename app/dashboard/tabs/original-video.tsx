@@ -46,7 +46,7 @@ async function readJsonSafe(r: Response): Promise<any> {
 // provider pulls from its own admin-configured slot pool.
 
 type Status = "idle" | "submitting" | "failed";
-type Provider = "veo" | "grok" | "sora2" | "gemini" | "gemini-flash" | "seedance";
+type Provider = "veo" | "grok" | "sora2" | "gemini" | "gemini-flash" | "seedance" | "goyang";
 // "video" = GeminiOmni Video Reference (upload a source video, no images).
 type ImageMode = "text" | "frame" | "ingredient" | "video";
 
@@ -105,6 +105,14 @@ const PROVIDER_THEME: Record<
     gradient: "linear-gradient(135deg, #22d3ee, #0891b2)",
     emoji: "⚡",
   },
+  goyang: {
+    // 🎐 Goyang (2026-12-01): hand-held product sway, Nano Banana start frame + Veo 3.1 Lite 8 s, silent.
+    primary: "#a855f7",
+    soft: "rgba(168,85,247,0.25)",
+    faint: "rgba(168,85,247,0.08)",
+    gradient: "linear-gradient(135deg, #c084fc, #a855f7)",
+    emoji: "🎐",
+  },
   seedance: {
     // Seedance 2.0 Fast (Bytedance Doubao) — pink/magenta gradient
     // matching the SEEDANCE badge in /admin/usage (#ec4899). Routes
@@ -147,6 +155,8 @@ const PROVIDER_MODES: Record<Provider, ImageMode[]> = {
   // Seedance 2.0 Fast — Reference to Video (r2v). Same reference flow as
   // GeminiOmni's ingredient mode, with 3 attachments + a seconds slider.
   seedance: ["ingredient"],
+  // Goyang: product photos only (1–3) — the server draws the hand-holding start frame from them.
+  goyang: ["ingredient"],
 };
 
 // Per-(provider, mode) slot count. text=0 by definition; frame is 1
@@ -180,6 +190,7 @@ function getRefCap(provider: Provider, mode: ImageMode): number {
 // Veo keeps the "Start frame" label for its frame mode because its
 // frame mode is semantically distinct (i2v start+end frame, not r2v).
 function modeLabel(provider: Provider, mode: ImageMode): string {
+  if (provider === "goyang") return "📦 Gambar produk";
   if (mode === "text") return "📝 Text only";
   if (mode === "frame") return "🖼️ Start frame";
   if (mode === "video") return "🎬 Video Reference";
@@ -225,6 +236,9 @@ export default function OriginalVideoTab({
   // Seedance 2.0 Fast — per-second rate (rate_seedance.per_second admin
   // setting). Cost = rate × duration like Grok / Sora 2.
   const [seedanceRatePerSec, setSeedanceRatePerSec] = useState<number | null>(null);
+  // 🎐 Goyang — flat per-video rate (rate_goyang.per_video) + the product name it puts in the prompts.
+  const [goyangRate, setGoyangRate] = useState<number | null>(null);
+  const [goyangProduct, setGoyangProduct] = useState("");
   const [status, setStatus] = useState<Status>("idle");
   const [error, setError] = useState<string | null>(null);
   const [pickingSlot, setPickingSlot] = useState<number | null>(null);
@@ -519,6 +533,13 @@ export default function OriginalVideoTab({
         if (!cancel && typeof d?.rate === "number") setGeminiFlashRate(d.rate);
       })
       .catch(() => {});
+    // 🎐 Goyang flat per-video rate.
+    fetch("/api/goyang/rate", { cache: "no-store" })
+      .then((r) => r.json())
+      .then((d) => {
+        if (!cancel && typeof d?.rate === "number") setGoyangRate(d.rate);
+      })
+      .catch(() => {});
     // Seedance 2.0 Fast per-second rate (rate_seedance.per_second).
     // The endpoint returns { per_second: <number> } (different shape
     // than the other rate endpoints which return { rate }).
@@ -556,6 +577,8 @@ export default function OriginalVideoTab({
     if (provider === "grok" && (duration < 1 || duration > 15)) {
       setDuration(10);
     }
+    // Goyang — Veo 3.1 Lite, fixed 8 s.
+    if (provider === "goyang" && duration !== 8) setDuration(8);
     // Omni 1.2 (ToAPIs) — fixed 15s (flat price, owner's rule 2026-11-20).
     if (provider === "gemini" && duration !== 15) setDuration(15);
     // Gemini Omni Flash 1.1 — enum 4/6/8/10; snap to 8 if out of set.
@@ -596,6 +619,8 @@ export default function OriginalVideoTab({
   } else if (provider === "gemini-flash" && geminiFlashRate != null) {
     // Gemini Flash — per-second × duration (4/6/8/10).
     estCost = (geminiFlashRate * duration).toFixed(2);
+  } else if (provider === "goyang" && goyangRate != null) {
+    estCost = goyangRate.toFixed(2);
   } else if (provider === "seedance" && seedanceRatePerSec != null) {
     // Seedance per-second × duration (4-15s range).
     estCost = (seedanceRatePerSec * duration).toFixed(2);
@@ -613,6 +638,38 @@ export default function OriginalVideoTab({
     // Video Reference = GUIDED mode: no free prompt, prompt is hardcoded
     // from Product + Avatar + Dialog. Every other mode uses the prompt box.
     const isVideoMode = imageMode === "video";
+    // 🎐 Goyang has its own route: product photos (+ optional name / vibe) → start frame → Veo 3.1 Lite.
+    if (provider === "goyang") {
+      if (filledRefs.length === 0) return setError("Upload sekurang-kurangnya 1 gambar produk.");
+      setError(null);
+      setStatus("submitting");
+      try {
+        const pubUrls = await Promise.all(filledRefs.slice(0, 3).map((u) => ensurePublicUrl(u)));
+        const r = await fetch("/api/generate/goyang", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            image_urls: pubUrls.filter(Boolean),
+            product_name: goyangProduct.trim(),
+            vibe: prompt.trim(),
+            aspect_ratio: aspect === "16:9" ? "16:9" : "9:16",
+            project_id: projectId,
+          }),
+        });
+        const d = await readJsonSafe(r);
+        if (!r.ok || !d?.ok) {
+          setError(d?.error || "Generation failed (HTTP " + r.status + ")");
+          setStatus("failed");
+          return;
+        }
+        window.dispatchEvent(new CustomEvent("history:refresh"));
+        setStatus("idle");
+      } catch (e: any) {
+        setError(e?.message || "Network error");
+        setStatus("failed");
+      }
+      return;
+    }
     if (isVideoMode) {
       if (videoUploading || avatarUploading)
         return setError("Tunggu upload siap dulu.");
@@ -727,14 +784,14 @@ export default function OriginalVideoTab({
             kill-switch — see lib/feature-flags.ts). Grid auto-collapses
             from 4 → 3 cols when Sora 2 is hidden so chips stay
             balanced. */}
-        <div className="grid grid-cols-2 gap-2 mb-4">
+        <div className="grid grid-cols-3 gap-2 mb-4">
           {/* Seedance 2.0 shown here per user direction 2026-07-15 (Reference
               to Video — same reference flow as GeminiOmni + a seconds slider).
               Grok = Grok Imagine 1.5 Preview (image-to-video, 1-15s, 720p). */}
-          {(["veo", "sora2", "gemini", "gemini-flash", "grok", "seedance"] as const)
+          {(["veo", "sora2", "gemini", "gemini-flash", "grok", "seedance", "goyang"] as const)
             // Since 2026-11-20 only Omni 1.2 + Grok 1.5 (both on ToAPIs) — Veo, Sora 2, Omni Flash and Seedance
             // hidden per user direction.
-            .filter((p: Provider): boolean => p === "gemini" || p === "grok")
+            .filter((p: Provider): boolean => p === "gemini" || p === "grok" || p === "goyang")
             .map((p) => {
             const active = provider === p;
             const t = PROVIDER_THEME[p];
@@ -770,7 +827,9 @@ export default function OriginalVideoTab({
                         ? "Omni Flash"
                         : p === "seedance"
                           ? "Seedance 2.0"
-                          : "Grok 1.5"}
+                          : p === "goyang"
+                            ? "Goyang"
+                            : "Grok 1.5"}
               </button>
             );
           })}
@@ -892,8 +951,14 @@ export default function OriginalVideoTab({
               className="text-[11px] font-bold uppercase tracking-wider mb-1.5"
               style={{ color: theme.primary }}
             >
-              References ({filledRefs.length}/{refCap})
+              {provider === "goyang" ? "Gambar produk" : "References"} ({filledRefs.length}/{refCap})
             </div>
+            {provider === "goyang" && (
+              <p className="text-[10px] text-[var(--color-text-secondary)] mb-2">
+                Upload 1–3 gambar produk (lagi banyak angle = label lagi tepat). AI lukis tangan pegang produk anda, lepas tu
+                goyang-goyang 8 saat — tanpa audio, tanpa muka.
+              </p>
+            )}
             <div className="flex items-stretch gap-2">
               <div className="flex gap-1.5 flex-wrap">
                 {Array.from({ length: refCap }).map((_, i) => {
@@ -1386,7 +1451,34 @@ export default function OriginalVideoTab({
 
         {/* Prompt — hidden in Video Reference (guided) mode; the prompt is
             auto-built from Product + Avatar + Dialog there. */}
-        {imageMode !== "video" && (
+        {provider === "goyang" && (
+          <>
+            <label className="block text-[10px] uppercase tracking-widest text-[var(--color-text-secondary)] font-bold mb-2">
+              Nama produk (optional)
+            </label>
+            <input
+              value={goyangProduct}
+              onChange={(e) => setGoyangProduct(e.target.value)}
+              maxLength={120}
+              placeholder="cth: PURBASARI White Glow Body Serum 180ml"
+              className="w-full px-3 py-2 rounded-lg text-sm mb-3"
+              style={{ background: "var(--color-bg)", border: "1px solid var(--color-border)", color: "var(--color-text-primary)" }}
+            />
+            <label className="block text-[10px] uppercase tracking-widest text-[var(--color-text-secondary)] font-bold mb-2">
+              Suasana (optional)
+            </label>
+            <textarea
+              value={prompt}
+              onChange={(e) => setPrompt(e.target.value)}
+              maxLength={400}
+              rows={2}
+              placeholder="Kosongkan untuk suasana default (meja solek beige, cahaya pagi). Atau cth: bilik air marble putih, lampu hangat"
+              className="w-full px-3 py-2 rounded-lg text-sm mb-4"
+              style={{ background: "var(--color-bg)", border: "1px solid var(--color-border)", color: "var(--color-text-primary)" }}
+            />
+          </>
+        )}
+        {imageMode !== "video" && provider !== "goyang" && (
           <>
         {/* Dialog word-count planner — same table as Dialog UGC. A click puts a
             ready dialog of that length into the prompt (replacing an earlier one). */}
@@ -1513,6 +1605,14 @@ export default function OriginalVideoTab({
                 })}
               </div>
             )}
+            {provider === "goyang" && (
+              <div
+                className="px-3 py-2 rounded-lg text-sm font-bold text-center"
+                style={{ background: theme.faint, border: "1px solid " + theme.soft, color: theme.primary }}
+              >
+                Fixed 8s · 720p · tanpa audio
+              </div>
+            )}
             {provider === "gemini" && (
               <div
                 className="px-3 py-2 rounded-lg text-sm font-bold text-center"
@@ -1586,7 +1686,7 @@ export default function OriginalVideoTab({
               <Loader2 className="w-4 h-4 animate-spin" /> Generating…
             </span>
           ) : (
-            `${theme.emoji} Generate ${provider === "veo" ? "Veo" : provider === "grok" ? "Grok" : provider === "sora2" ? "Sora 2" : provider === "gemini" ? "Omni 1.2" : provider === "gemini-flash" ? "Omni Flash" : "Seedance"} Video${estCost ? ` · ~RM${estCost}` : ""}`
+            `${theme.emoji} Generate ${provider === "veo" ? "Veo" : provider === "grok" ? "Grok" : provider === "sora2" ? "Sora 2" : provider === "gemini" ? "Omni 1.2" : provider === "gemini-flash" ? "Omni Flash" : provider === "goyang" ? "Goyang" : "Seedance"} Video${estCost ? ` · ~RM${estCost}` : ""}`
           )}
         </button>
 

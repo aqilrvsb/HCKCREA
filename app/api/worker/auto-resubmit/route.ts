@@ -156,6 +156,11 @@ export async function GET(req: Request) {
       summary.ineligible += 1;
       continue;
     }
+    // Goyang rows retry through settle (same start frame, Veo 3.1 Lite) and the manual Resubmit — never this cascade.
+    if (meta.modelChoice === "goyang") {
+      summary.ineligible += 1;
+      continue;
+    }
 
     // CREDIT LOCK — enforced at FIRE time (reserve-at-fire), not here. Each
     // branch below atomically HOLDS the row's cost right before it fires the
