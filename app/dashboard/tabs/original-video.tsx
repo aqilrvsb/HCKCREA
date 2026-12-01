@@ -239,6 +239,36 @@ export default function OriginalVideoTab({
   // 🎐 Goyang — flat per-video rate (rate_goyang.per_video) + the product name it puts in the prompts.
   const [goyangRate, setGoyangRate] = useState<number | null>(null);
   const [goyangProduct, setGoyangProduct] = useState("");
+  // Goyang ⚡ Tarik Info: a TikTok Shop / Shopee link fills the product name + up to 3 photos (same /api/product/from-link
+  // as StoryBoard), so the start frame is drawn from the real listing photos.
+  const [goyangLink, setGoyangLink] = useState("");
+  const [goyangPulling, setGoyangPulling] = useState(false);
+  const [goyangMsg, setGoyangMsg] = useState<string | null>(null);
+
+  async function pullGoyangLink() {
+    const url = goyangLink.trim();
+    if (!/^https?:\/\//i.test(url)) return setGoyangMsg("Paste link produk TikTok Shop / Shopee dulu.");
+    setGoyangPulling(true);
+    setGoyangMsg(null);
+    try {
+      const r = await fetch("/api/product/from-link", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url }),
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok || !d?.ok) throw new Error(d?.error || "Gagal tarik info produk");
+      if (d.name) setGoyangProduct(String(d.name).slice(0, 120));
+      const imgs: string[] = (Array.isArray(d.images) ? d.images : []).filter((u: any) => typeof u === "string" && u).slice(0, 3);
+      if (imgs.length) setRefSlots(Array.from({ length: REF_SLOTS }, (_, i) => imgs[i] || ""));
+      const src = d.source === "shopee" ? "Shopee" : "TikTok Shop";
+      setGoyangMsg(`✓ Ditarik dari ${src}: ${imgs.length} gambar + nama produk. Semak gambar di bawah, kemudian tekan Generate.${d.note ? ` ⚠ ${d.note}` : ""}`);
+    } catch (e: any) {
+      setGoyangMsg(e?.message || "Gagal tarik info produk");
+    } finally {
+      setGoyangPulling(false);
+    }
+  }
   const [status, setStatus] = useState<Status>("idle");
   const [error, setError] = useState<string | null>(null);
   const [pickingSlot, setPickingSlot] = useState<number | null>(null);
@@ -954,10 +984,35 @@ export default function OriginalVideoTab({
               {provider === "goyang" ? "Gambar produk" : "References"} ({filledRefs.length}/{refCap})
             </div>
             {provider === "goyang" && (
-              <p className="text-[10px] text-[var(--color-text-secondary)] mb-2">
-                Upload 1–3 gambar produk (lagi banyak angle = label lagi tepat). AI lukis tangan pegang produk anda, lepas tu
-                goyang-goyang 8 saat — tanpa audio, tanpa muka.
-              </p>
+              <>
+                <div className="flex gap-2 mb-1.5">
+                  <input
+                    type="url"
+                    value={goyangLink}
+                    onChange={(e) => setGoyangLink(e.target.value)}
+                    onKeyDown={(e) => { if (e.key === "Enter" && !goyangPulling) { e.preventDefault(); void pullGoyangLink(); } }}
+                    placeholder="Link produk TikTok Shop / Shopee (optional) — https://www.tiktok.com/…"
+                    className="flex-1 min-w-0 px-3 py-2 rounded-lg text-xs outline-none"
+                    style={{ background: "var(--color-bg)", border: "1px solid var(--color-border)", color: "var(--color-text-primary)" }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void pullGoyangLink()}
+                    disabled={goyangPulling || !goyangLink.trim()}
+                    className="px-3 rounded-lg text-xs font-extrabold whitespace-nowrap disabled:opacity-40"
+                    style={{ background: theme.gradient, color: "white" }}
+                    title="Tarik nama & sampai 3 gambar dari link TikTok Shop / Shopee"
+                  >
+                    {goyangPulling ? "Menarik…" : "⚡ Tarik Info"}
+                  </button>
+                </div>
+                {goyangMsg && <p className="text-[10px] mb-1.5" style={{ color: theme.primary }}>{goyangMsg}</p>}
+                <p className="text-[10px] text-[var(--color-text-secondary)] mb-2">
+                  Paste link produk & tekan ⚡ Tarik Info, atau upload 1–3 gambar produk sendiri (lagi banyak angle = label lagi
+                  tepat). AI (Nano Banana 2.1) lukis tangan pegang produk anda, lepas tu goyang-goyang 8 saat — tanpa audio,
+                  tanpa muka.
+                </p>
+              </>
             )}
             <div className="flex items-stretch gap-2">
               <div className="flex gap-1.5 flex-wrap">
