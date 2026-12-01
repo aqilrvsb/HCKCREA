@@ -37,6 +37,9 @@ export const P10_GROK_MODEL = "grok-video-1.5";
 // Veo 3.1 Lite — Original Video "🎐 Goyang" (hand-held product sway). POST /v1/videos/generations, fixed 8 s,
 // 720p, 9:16 | 16:9, image_urls[0] = the start frame (mode "frame"). $0.07 per video (measured 2026-12-01).
 export const P10_VEO_LITE_MODEL = "veo3.1-lite";
+// Muse Video — Goyang "product / TikTok link" route. Reference images only (no first-frame mode), 2–10 s, 720p,
+// $0.0024/s ($0.019 per 8 s, measured 2026-12-01). Image 1 = the Nano Banana start frame, the rest = product photos.
+export const P10_MUSE_MODEL = "muse-video";
 
 async function p10Config(): Promise<{ base: string; key: string }> {
   const s = await getSetting<{ key?: string; base?: string }>("toapis_key");
@@ -45,8 +48,9 @@ async function p10Config(): Promise<{ base: string; key: string }> {
 }
 
 /** Which ToAPIs model a cascade model id maps to (null = not served on p10). */
-export function p10ModelFor(model: string | undefined): "omni" | "grok" | "veo-lite" | null {
+export function p10ModelFor(model: string | undefined): "omni" | "grok" | "veo-lite" | "muse" | null {
   const m = String(model || "").toLowerCase();
+  if (m.includes("muse")) return "muse";
   if (m.includes("veo3.1-lite") || m.includes("goyang")) return "veo-lite";
   if (m.includes("grok")) return "grok";
   if (m.includes("gemini") || m.includes("omni")) return "omni";
@@ -89,7 +93,7 @@ export async function p10CreateVideo(input: {
   const { base, key } = await p10Config();
   if (!key) return { ok: false, error: "P10 key not configured", provider: "p10" };
   const kind = p10ModelFor(input.model);
-  if (!kind) return { ok: false, error: `P10 serves only Omni 1.2, Grok 1.5 and Veo 3.1 Lite, not "${input.model}"`, provider: "p10" };
+  if (!kind) return { ok: false, error: `P10 serves only Omni 1.2, Grok 1.5, Veo 3.1 Lite and Muse, not "${input.model}"`, provider: "p10" };
   if (input.refVideoUrl) return { ok: false, error: "P10 does not accept a reference video", provider: "p10" };
 
   const refs = (input.imageUrls || []).filter((u) => typeof u === "string" && /^https?:\/\//i.test(u.trim())).map((u) => u.trim());
@@ -100,7 +104,12 @@ export async function p10CreateVideo(input: {
 
   let path: string;
   let body: Record<string, any>;
-  if (kind === "veo-lite") {
+  if (kind === "muse") {
+    // Goyang product route: references only — image 1 is the start frame the prompt pins the framing to.
+    if (!refs.length) return { ok: false, error: "Goyang needs a start frame image", provider: "p10" };
+    path = "/v1/videos/generations";
+    body = { model: P10_MUSE_MODEL, prompt, duration: 8, resolution: "720p", image_urls: refs.slice(0, 4) };
+  } else if (kind === "veo-lite") {
     // Goyang: one start frame (the Nano Banana product-in-hand shot), fixed 8 s, 720p.
     if (!refs.length) return { ok: false, error: "Goyang needs a start frame image", provider: "p10" };
     path = "/v1/videos/generations";

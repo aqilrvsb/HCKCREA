@@ -14,7 +14,7 @@
 import { createAdminClient } from "@/lib/supabase/admin";
 import { generateImageWithCascade } from "@/lib/image-cascade";
 import { rehostToContent } from "@/lib/b2";
-import { p10CreateVideo, P10_VEO_LITE_MODEL } from "@/lib/p10";
+import { p10CreateVideo, P10_VEO_LITE_MODEL, P10_MUSE_MODEL } from "@/lib/p10";
 
 export const GOYANG_IMAGE_MODEL = "nano-banana-2.1";
 
@@ -40,6 +40,20 @@ export function goyangMotionPrompt(productName: string, vibe: string): string {
     vibe ? `Mood: ${vibe}.` : `Warm cosy morning light, soft leaf shadows on the wall.`,
     `Completely silent video — no music, no voice, no speech, no narration, no sound effects. No text on screen.`,
   ].join(" ");
+}
+
+// Muse has NO first-frame mode — it redraws the scene from its reference images and tended to push in / zoom on the
+// product. Pinning the framing in words keeps it on the start frame (owner's 3-product test 2026-12-01: perfume and
+// palette stayed the same size and position as image 1 with this text).
+export function goyangMusePrompt(productName: string, vibe: string): string {
+  const name = productName || "the product";
+  return [
+    `Use image 1 as the exact first frame of the video: the same framing, camera distance, angle, composition, background and product size and position as image 1. The other images show the real product — copy its packaging, logo and label text exactly.`,
+    `The camera is completely locked off — no zoom, no push-in, no dolly, no pan. The product stays the same size in the frame from the first to the last second.`,
+    `The only motion: the hand gently sways ${name} side to side in a playful little wiggle (goyang-goyang) with small tilts so the light glides across the label, then settles back where it started. Label always facing the camera, never turned sideways.`,
+    vibe ? `Mood: ${vibe}.` : ``,
+    `The product, its label, logo, colour and shape stay exactly as in image 1. One hand only, never a face. Completely silent, no music, no voice. No text on screen.`,
+  ].filter(Boolean).join(" ");
 }
 
 type ImageTask = { taskId: string; provider: string; slot: string };
@@ -86,30 +100,50 @@ async function failRow(historyId: string, message: string, extra: Record<string,
     .eq("id", historyId);
 }
 
-/** Fire the Veo 3.1 Lite video for a row that already has its start frame, and stamp the task id (settle polls it). */
-export async function fireGoyangVideo(historyId: string): Promise<{ ok: boolean; error?: string }> {
+/** Fire the video for a row that already has its start frame, and stamp the task id (settle polls it).
+ *  Two routes (owner 2026-12-01): goyang_mode "frame" (the client uploaded their own start frame) → Veo 3.1 Lite,
+ *  a true first frame. goyang_mode "product" (TikTok link / product photos → Nano Banana start frame) → Muse with
+ *  [start frame, ...product photos] — 3.6× cheaper and the product photos keep the label sharp. If Muse is refused,
+ *  or `forceVeo` (a settle retry after a failed Muse task), Veo 3.1 Lite takes over from the same start frame. */
+export async function fireGoyangVideo(historyId: string, opts: { forceVeo?: boolean } = {}): Promise<{ ok: boolean; error?: string }> {
   const admin = createAdminClient();
   const { data: row } = await admin.from("history").select("id, metadata, prompt").eq("id", historyId).single();
   const meta = ((row?.metadata as any) || {}) as Record<string, any>;
   const frame = String(meta.start_frame_url || "");
   if (!row || !frame) return { ok: false, error: "no start frame" };
+  const name = String(meta.product_name || "");
+  const vibe = String(meta.vibe || "");
+  const aspectRatio = meta.aspectRatio === "16:9" ? "16:9" : "9:16";
+  const tierLog: any[] = Array.isArray(meta.tier_log) ? [...meta.tier_log] : [];
+  const stamp = async (taskId: string, model: string) => {
+    await admin
+      .from("history")
+      .update({ task_id: taskId, metadata: { ...meta, provider: "p10", slot: "p10", model, goyang_stage: "video", tier_log: tierLog } })
+      .eq("id", historyId);
+  };
+
+  if (meta.goyang_mode === "product" && !opts.forceVeo) {
+    const productImages: string[] = (Array.isArray(meta.image_urls) ? meta.image_urls : []).filter((u: any) => typeof u === "string" && u).slice(0, 3);
+    const m = await p10CreateVideo({ prompt: goyangMusePrompt(name, vibe), model: P10_MUSE_MODEL, aspectRatio, imageUrls: [frame, ...productImages], imageMode: "ingredient", durationMode: 8 });
+    tierLog.push({ ok: m.ok, tier: `${tierLog.length + 1}:p10:${P10_MUSE_MODEL}`, imageCount: 1 + productImages.length, ...(m.ok ? {} : { error: String(m.error).slice(0, 200) }) });
+    if (m.ok) {
+      await stamp(m.task_id, P10_MUSE_MODEL);
+      return { ok: true };
+    }
+    // Muse refused — fall through to Veo 3.1 Lite from the same start frame.
+  }
+
   const r = await p10CreateVideo({
-    prompt: String(row.prompt || goyangMotionPrompt(meta.product_name || "", meta.vibe || "")),
+    prompt: goyangMotionPrompt(name, vibe),
     model: P10_VEO_LITE_MODEL,
-    aspectRatio: meta.aspectRatio === "16:9" ? "16:9" : "9:16",
+    aspectRatio,
     imageUrls: [frame],
     imageMode: "frame",
     durationMode: 8,
   });
+  tierLog.push({ ok: r.ok, tier: `${tierLog.length + 1}:p10:${P10_VEO_LITE_MODEL}`, imageCount: 1, ...(r.ok ? {} : { error: String(r.error).slice(0, 200) }) });
   if (!r.ok) return { ok: false, error: r.error };
-  const tierLog = [...(Array.isArray(meta.tier_log) ? meta.tier_log : []), { ok: true, tier: `${(meta.tier_log?.length || 0) + 1}:p10:${P10_VEO_LITE_MODEL}`, imageCount: 1 }];
-  await admin
-    .from("history")
-    .update({
-      task_id: r.task_id,
-      metadata: { ...meta, provider: "p10", slot: "p10", model: P10_VEO_LITE_MODEL, goyang_stage: "video", tier_log: tierLog },
-    })
-    .eq("id", historyId);
+  await stamp(r.task_id, P10_VEO_LITE_MODEL);
   return { ok: true };
 }
 

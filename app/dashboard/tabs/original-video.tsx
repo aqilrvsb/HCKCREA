@@ -156,7 +156,7 @@ const PROVIDER_MODES: Record<Provider, ImageMode[]> = {
   // GeminiOmni's ingredient mode, with 3 attachments + a seconds slider.
   seedance: ["ingredient"],
   // Goyang: product photos only (1–3) — the server draws the hand-holding start frame from them.
-  goyang: ["ingredient"],
+  goyang: ["ingredient", "frame"],
 };
 
 // Per-(provider, mode) slot count. text=0 by definition; frame is 1
@@ -190,7 +190,7 @@ function getRefCap(provider: Provider, mode: ImageMode): number {
 // Veo keeps the "Start frame" label for its frame mode because its
 // frame mode is semantically distinct (i2v start+end frame, not r2v).
 function modeLabel(provider: Provider, mode: ImageMode): string {
-  if (provider === "goyang") return "📦 Gambar produk";
+  if (provider === "goyang") return mode === "frame" ? "🖼️ Start frame sendiri" : "📦 Produk / Link TikTok";
   if (mode === "text") return "📝 Text only";
   if (mode === "frame") return "🖼️ Start frame";
   if (mode === "video") return "🎬 Video Reference";
@@ -670,15 +670,16 @@ export default function OriginalVideoTab({
     const isVideoMode = imageMode === "video";
     // 🎐 Goyang has its own route: product photos (+ optional name / vibe) → start frame → Veo 3.1 Lite.
     if (provider === "goyang") {
-      if (filledRefs.length === 0) return setError("Upload sekurang-kurangnya 1 gambar produk.");
+      if (filledRefs.length === 0) return setError(imageMode === "frame" ? "Upload gambar start frame dulu." : "Upload sekurang-kurangnya 1 gambar produk.");
       setError(null);
       setStatus("submitting");
       try {
-        const pubUrls = await Promise.all(filledRefs.slice(0, 3).map((u) => ensurePublicUrl(u)));
+        const pubUrls = await Promise.all(filledRefs.slice(0, imageMode === "frame" ? 1 : 3).map((u) => ensurePublicUrl(u)));
         const r = await fetch("/api/generate/goyang", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
+            mode: imageMode === "frame" ? "frame" : "product",
             image_urls: pubUrls.filter(Boolean),
             product_name: goyangProduct.trim(),
             vibe: prompt.trim(),
@@ -953,7 +954,7 @@ export default function OriginalVideoTab({
             Both providers accept a single first-frame reference (Sora 2
             per OpenAI spec; Grok 1.5 Preview per APIPod spec — image_url
             is mandatory). Same FrameZone, different per-provider hint. */}
-        {(provider === "sora2" || provider === "grok") &&
+        {(provider === "sora2" || provider === "grok" || provider === "goyang") &&
           imageMode === "frame" && (
           <div className="mb-4 grid grid-cols-2 gap-3">
             <FrameZone
@@ -967,7 +968,9 @@ export default function OriginalVideoTab({
               }
             />
             <div className="text-[10px] text-[var(--color-text-muted)] self-center">
-              {provider === "sora2"
+              {provider === "goyang"
+                ? "Gambar ni jadi frame PERTAMA video (Veo 3.1 Lite) — tangan pegang produk, label menghadap kamera. Video goyang-goyang 8 saat bermula tepat dari gambar ni."
+                : provider === "sora2"
                 ? "⚠️ Sora 2 needs 720×1280 (9:16) or 1280×720 (16:9). Real portrait photos often fail — use AI-gen images."
                 : "Grok 1.5 animates this image — describe the motion / camera move in the prompt. Single image required."}
             </div>

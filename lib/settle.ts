@@ -51,7 +51,7 @@ function inferModelHint(model?: string | null): PriceModelHint | undefined {
   if (m.includes("gemini-omni-flash") || m.includes("gemini-flash")) return "gemini-flash";
   if (m.includes("gemini-omni")) return "gemini";
   // Goyang runs on Veo 3.1 Lite but has its own flat price — claimed BEFORE the broader "veo" match.
-  if (m.includes("veo3.1-lite") || m.includes("goyang")) return "goyang";
+  if (m.includes("veo3.1-lite") || m.includes("muse") || m.includes("goyang")) return "goyang";
   if (m.includes("veo")) return "veo";
   if (m.includes("nano-banana") || m.includes("banana")) return "banana_pro";
   if (m.includes("gpt-image")) return "gpt_image";
@@ -453,7 +453,8 @@ async function tryAutoRetry(
       .select("id");
     if (!claimed?.length) return false;
     const { fireGoyangVideo } = await import("@/lib/goyang");
-    const r = await fireGoyangVideo(hist.id);
+    // A failed Muse task (product route) retries on Veo 3.1 Lite from the same start frame — the sturdier model.
+    const r = await fireGoyangVideo(hist.id, { forceVeo: /muse/i.test(String(meta.model || "")) || retryCount >= 1 });
     if (!r.ok) {
       await admin.from("history").update({ status: "failed", error_message: r.error || errMsg }).eq("id", hist.id);
       return false;

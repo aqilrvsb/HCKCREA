@@ -4,7 +4,7 @@ import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { hasEnoughCredits, priceFor } from "@/lib/deduct";
 import { goyangMotionPrompt, runGoyang } from "@/lib/goyang";
-import { P10_VEO_LITE_MODEL } from "@/lib/p10";
+import { P10_VEO_LITE_MODEL, P10_MUSE_MODEL } from "@/lib/p10";
 
 export const runtime = "nodejs";
 // The start frame (Nano Banana) is drawn and waited for inside after() before Veo is fired — give it room.
@@ -28,8 +28,11 @@ export async function POST(req: Request) {
     .filter((u: string) => /^https?:\/\/\S+$/i.test(u))
     .slice(0, 3);
   if (imageUrls.length === 0) {
-    return NextResponse.json({ error: "Upload sekurang-kurangnya 1 gambar produk." }, { status: 400 });
+    return NextResponse.json({ error: body?.mode === "frame" ? "Upload gambar start frame dulu." : "Upload sekurang-kurangnya 1 gambar produk." }, { status: 400 });
   }
+  // Two routes (owner 2026-12-01): "frame" = the client's own start frame (image_urls[0]) → Veo 3.1 Lite, a true first
+  // frame; "product" (default) = TikTok link / product photos → Nano Banana start frame → Muse (+ product photos).
+  const goyangMode: "frame" | "product" = body?.mode === "frame" ? "frame" : "product";
   const productName = String(body?.product_name ?? "").replace(/\s+/g, " ").trim().slice(0, 120);
   const vibe = String(body?.vibe ?? "").replace(/\s+/g, " ").trim().slice(0, 400);
   const aspectRatio = body?.aspect_ratio === "16:9" ? "16:9" : "9:16";
@@ -56,12 +59,15 @@ export async function POST(req: Request) {
       cost,
       metadata: {
         modelChoice: "goyang",
-        model: P10_VEO_LITE_MODEL,
+        model: goyangMode === "frame" ? P10_VEO_LITE_MODEL : P10_MUSE_MODEL,
         featureType: "original-video",
-        imageMode: "frame",
+        imageMode: goyangMode === "frame" ? "frame" : "ingredient",
+        goyang_mode: goyangMode,
+        // the client's own start frame is used as-is (no Nano Banana step)
+        ...(goyangMode === "frame" ? { start_frame_url: imageUrls[0] } : {}),
         aspectRatio,
         resolution: "720p",
-        image_urls: imageUrls,
+        image_urls: goyangMode === "frame" ? imageUrls.slice(0, 1) : imageUrls,
         product_name: productName || null,
         vibe: vibe || null,
         goyang_stage: "queued",
