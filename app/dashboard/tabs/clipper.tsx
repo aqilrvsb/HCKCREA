@@ -1180,7 +1180,7 @@ export default function ClipperTab({ projectId }: { projectId?: string }) {
                             ) : (
                               <span className="text-[11px] font-bold text-[var(--color-text-secondary)]">#{i + 1} · {fmt(c.start)}–{fmt(c.end)} · {Math.round(c.end - c.start)}s</span>
                             )}
-                            {typeof c.interest === "number" && c.interest > 0 && <span className="text-[10px] text-[var(--color-text-muted)]">{job.source?.type === "youtube" ? "replay" : "tenaga"} {Math.round(c.interest * 100)}%</span>}
+                            {typeof c.interest === "number" && c.interest > 0 && <span className="text-[10px] text-[var(--color-text-muted)]">{job.source?.type === "youtube" ? "replay" : (job.analysis as { live?: { samples?: number } } | null)?.live?.samples ? "penonton" : "tenaga"} {Math.round(c.interest * 100)}%</span>}
                             {c.scores && (
                               <span className="text-[10px] text-[var(--color-text-muted)]" title="Penilaian AI (0–10): hook 3 saat pertama · faham tanpa konteks · nilai/emosi · penutup padu">
                                 Hook {c.scores.hook} · Faham {c.scores.flow} · Nilai {c.scores.value} · Penutup {c.scores.payoff}

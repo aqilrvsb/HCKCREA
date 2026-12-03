@@ -3981,6 +3981,9 @@ def _clip_analyze(p: dict, d: Path) -> dict:
         cap_src = "whisper"
     if not heat and wav is not None:
         heat = _energy_heatmap(wav)
+    # a TikTok LIVE recorded by us: its own viewers / joins over time lead the curve (loudness only seasons it)
+    if p.get("live_heat"):
+        heat = _blend_heat(p["live_heat"], heat)
     if turns and cap_src == "youtube":
         _lines_speakers(lines, turns)
     if events:
@@ -4187,6 +4190,69 @@ def _tt_live_room(link: str) -> dict:
     return out
 
 
+def _tt_room_stats(room_id: str) -> dict | None:
+    """A LIVE room's counters right now (TikTok's public room info, no key): viewers on screen, and the running totals of
+    people who joined, follows, likes, comments, shares (likes / comments read 0 without TikTok's signed API — the
+    viewers and joins carry the signal). None when it can't be read."""
+    import requests
+    try:
+        d = (requests.get("https://webcast.tiktok.com/webcast/room/info/", params={"aid": "1988", "room_id": room_id},
+                          headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"},
+                          timeout=8).json() or {}).get("data") or {}
+        st = d.get("stats") or {}
+        return {"status": int(d.get("status") or 0), "viewers": int(d.get("user_count") or 0),
+                "enter": int(st.get("enter_count") or st.get("total_user") or 0), "follow": int(st.get("follow_count") or 0),
+                "like": int(st.get("like_count") or d.get("like_count") or 0), "comment": int(st.get("comment_count") or 0),
+                "share": int(st.get("share_count") or 0)}
+    except Exception:  # noqa: BLE001
+        return None
+
+
+# viewer counts trail what is on screen (people join / leave a few seconds after the moment): the curve is moved this much earlier
+LIVE_HEAT_LAG = 8.0
+
+
+def _live_heat(samples: list, dur: float, buckets: int = 100) -> list:
+    """The LIVE's own engagement on the recording's timeline (CLIPPER research 2026-12-03 — the LIVE stand-in for
+    YouTube's "most replayed"): how many watched (viewers on screen) and how fast people joined / followed / liked /
+    commented / shared, sampled every ~10 s while recording → 100 points (0.1–1). [] with too few samples."""
+    pts = [x for x in samples if isinstance(x, dict) and "t" in x]
+    if len(pts) < 6 or dur <= 0:
+        return []
+    rows = []
+    for a, b in zip(pts, pts[1:]):
+        dt = max(1.0, float(b["t"]) - float(a["t"]))
+        act = (max(0, b["enter"] - a["enter"]) + 6 * max(0, b["follow"] - a["follow"]) + 0.2 * max(0, b["like"] - a["like"])
+               + 3 * max(0, b["comment"] - a["comment"]) + 8 * max(0, b["share"] - a["share"])) / dt
+        rows.append(((float(a["t"]) + float(b["t"])) / 2 - LIVE_HEAT_LAG, (a["viewers"] + b["viewers"]) / 2, act))
+
+    def norm(xs):
+        lo, hi = min(xs), max(xs)
+        return [0.0 if hi - lo < 1e-9 else (x - lo) / (hi - lo) for x in xs]
+    vw, ac = norm([r[1] for r in rows]), norm([r[2] for r in rows])
+    raw = [0.6 * v + 0.4 * a for v, a in zip(vw, ac)]
+    sc = [(raw[max(0, i - 1)] + 2 * raw[i] + raw[min(len(raw) - 1, i + 1)]) / 4 for i in range(len(raw))]  # gentle smoothing
+    out = []
+    for i in range(buckets):
+        s0, e0 = i * dur / buckets, (i + 1) * dur / buckets
+        inside = [v for (t, _, _), v in zip(rows, sc) if s0 <= t < e0]
+        v = sum(inside) / len(inside) if inside else sc[min(range(len(rows)), key=lambda k: abs(rows[k][0] - (s0 + e0) / 2))]
+        out.append({"start": round(s0, 2), "end": round(e0, 2), "value": round(0.1 + 0.9 * v, 3)})
+    return out
+
+
+def _blend_heat(live: list, energy: list) -> list:
+    """The LIVE's engagement (65 %) with the loudness curve (35 %) on the LIVE's buckets — the director reads one curve."""
+    if not energy:
+        return live
+    out = []
+    for h in live:
+        mid = (float(h["start"]) + float(h["end"])) / 2
+        e = min(energy, key=lambda x: abs((float(x["start"]) + float(x["end"])) / 2 - mid))
+        out.append({**h, "value": round(0.65 * float(h["value"]) + 0.35 * float(e["value"]), 3)})
+    return out
+
+
 def _live_progress(me: str, stage: str, pct: int, **extra) -> None:
     try:
         PROGRESS[me] = {"stage": stage, "pct": int(pct), "ts": time.time(), **extra}
@@ -4222,6 +4288,19 @@ def clip_live(payload: dict) -> dict:
         parts: list[Path] = []
         recorded, drops, ended, stopped = 0.0, 0, False, False
         t_start = time.time()
+        # the LIVE's own engagement while it records (viewers, people joining, follows…) every 10 s, on the recording's
+        # timeline (rec = seconds recorded before this part, p0 = when this part started; None between parts)
+        eng = {"samples": [], "rec": 0.0, "p0": None, "stop": False, "room": room.get("room_id")}
+
+        def _sample():
+            while not eng["stop"]:
+                rid, p0 = eng.get("room"), eng.get("p0")
+                if rid and p0 is not None:
+                    st_ = _tt_room_stats(str(rid))
+                    if st_ and st_["status"] == 2 and eng.get("p0") is not None:
+                        eng["samples"].append({"t": round(eng["rec"] + (time.time() - eng["p0"]), 1), **st_})
+                time.sleep(10)
+        threading.Thread(target=_sample, daemon=True).start()
         while recorded < max_sec - 2:
             left = max_sec - recorded
             part = d / f"part{len(parts):03d}.ts"
@@ -4234,6 +4313,7 @@ def clip_live(payload: dict) -> dict:
                                          "-i", stream, "-t", f"{left:.0f}", "-c", "copy", "-f", "mpegts", str(part)],
                                         stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=logf)
             p0 = time.time()
+            eng["rec"], eng["p0"], eng["room"] = recorded, p0, room.get("room_id") or eng.get("room")
             while proc.poll() is None:
                 time.sleep(4)
                 now_rec = recorded + (time.time() - p0)
@@ -4251,6 +4331,7 @@ def clip_live(payload: dict) -> dict:
                         except Exception:  # noqa: BLE001
                             proc.kill()
                         break
+            eng["p0"] = None
             err = log.read_bytes()[-300:].decode("utf-8", "replace") if log.exists() else ""
             got = 0.0
             if part.exists() and part.stat().st_size > 50_000:
@@ -4277,6 +4358,11 @@ def clip_live(payload: dict) -> dict:
             if drops >= 6:  # live, but every reconnect drops at once: keep what we have
                 break
             time.sleep(min(10, 2 * drops))
+        eng["stop"] = True
+        live_heat = _live_heat(eng["samples"], recorded)
+        viewers = [x["viewers"] for x in eng["samples"]]
+        print(f"live engagement: {len(eng['samples'])} samples, viewers {min(viewers) if viewers else 0}–{max(viewers) if viewers else 0}, "
+              f"heat {'on' if live_heat else 'off'}", flush=True)
         print(f"live: recorded {recorded:.0f}s in {len(parts)} part(s) over {time.time() - t_start:.0f}s"
               f" ({'stopped' if stopped else 'ended' if ended else 'time up'})", flush=True)
         if recorded < 60:
@@ -4302,7 +4388,8 @@ def clip_live(payload: dict) -> dict:
             print("live thumb failed:", str(e)[:200], flush=True)
         out.unlink(missing_ok=True)
         # the usual analysis on the recording; its progress shows as this job's (after the recording's share)
-        job = {**payload, "flow": "clip-analyze", "source": {"type": "upload", "url": media_url, "name": name[:120]}}
+        job = {**payload, "flow": "clip-analyze", "source": {"type": "upload", "url": media_url, "name": name[:120]},
+               **({"live_heat": live_heat} if live_heat else {})}
         call = run_job.spawn(job)
         cid = call.object_id
         while True:
@@ -4320,7 +4407,10 @@ def clip_live(payload: dict) -> dict:
             a = res["analysis"]
             a["source_type"] = "tiktoklive"
             a["thumb"] = a.get("thumb") or thumb
-            a["live"] = {"user": room.get("user"), "recorded_sec": round(recorded, 1), "ended": ended, "stopped": stopped}
+            a["live"] = {"user": room.get("user"), "recorded_sec": round(recorded, 1), "ended": ended, "stopped": stopped,
+                         # the engagement the clips were picked with (the heatmap is the LIVE's own when samples > 0)
+                         "samples": len(eng["samples"]), "viewers_peak": max(viewers) if viewers else 0,
+                         "viewers_avg": round(sum(viewers) / len(viewers)) if viewers else 0}
         _live_progress(me, "done" if isinstance(res, dict) and res.get("ok") else "failed", 100)
         return res
     except Exception as e:  # noqa: BLE001

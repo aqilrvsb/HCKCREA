@@ -227,7 +227,7 @@ WHAT MAKES A WINNING CLIP (TikTok 2026):
 - It stands alone: a viewer who never saw the full video understands it — the setup is inside the clip, and it ends on the payoff (the answer, the punchline, the lesson, the twist), on a complete sentence, never mid-thought.
 - One idea per clip; every clip a different topic / moment — no near-duplicates, no filler, no intro / outro / sponsor read / "like and subscribe".
 - Energy, emotion, humour, controversy, practical value (a tip, a number, a how-to) and story beats rank highest.${hasHeat ? `
-- AUDIENCE DATA: each transcript line carries "interest" (0–1) — how much viewers replayed / engaged there (YouTube "most replayed", or the loudness curve). Prefer moments with high interest, but only when the content there truly works as a clip.` : ""}
+- AUDIENCE DATA: each transcript line carries "interest" (0–1) — how much viewers replayed / engaged there (YouTube "most replayed"; for a recorded TikTok LIVE, how many watched and how fast people joined / followed at that moment; else the loudness curve). Prefer moments with high interest, but only when the content there truly works as a clip.` : ""}
 
 ${SIGNALS}
 
