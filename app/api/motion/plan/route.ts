@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { extractJson, tokenMatches, type EditInput } from "@/lib/motion";
+import { AI_DOWN_RETRIES, extractJson, tokenMatches, type EditInput } from "@/lib/motion";
 import { directEdit, directionSummary, type ProDirection } from "@/lib/motion-director";
 import { getSetting } from "@/lib/settings";
 import { fixTranscript } from "@/lib/motion-captions";
@@ -280,7 +280,12 @@ export async function POST(req: Request) {
     // No plan: Modal stops the video with an error and the credit comes back (no captions-only video, no GRSAI
     // stand-in — the owner's call, 2026-11-11); the admins hear about it on WhatsApp
     const fixes = await fixing.catch(() => [] as [number, string][]);
-    await alertAiDown(`Motion (video ${id.slice(0, 8)})`, e?.message || "plan failed");
+    // the video starts again by itself (lib/motion retryAiDown, up to AI_DOWN_RETRIES times) and a retry nearly always
+    // works (2026-12-03: 3 of 3) — the admins hear only when the last try failed too (the credit comes back then)
+    const tries = Number(row?.metadata?.ai_retry) || 0;
+    if (tries >= AI_DOWN_RETRIES || !row?.metadata?.start_payload) {
+      await alertAiDown(`Motion (video ${id.slice(0, 8)}, cubaan ${tries + 1})`, e?.message || "plan failed");
+    }
     return NextResponse.json({ ok: false, error: e?.message || "plan failed", fixes }, { status: 502 });
   }
 }

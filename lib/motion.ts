@@ -450,7 +450,7 @@ async function keepStartPayload(payload: Record<string, any>): Promise<void> {
 /** Modal's error when the plan route answered that every AI provider failed (modal_motion.py). */
 const AI_DOWN = /AI editor sedang tidak tersedia/i;
 /** How many times one video is started again after the AI providers failed it (each try waits for a fresh plan). */
-const AI_DOWN_RETRIES = 2;
+export const AI_DOWN_RETRIES = 2;
 
 /** A video the AI providers failed (all of code28 / ToAPIs / DragonAPI down for a few minutes — 2026-12-03, a client's
  *  CLIPPER clip) starts again by itself from its kept start request, instead of failing: same row, the credit stays

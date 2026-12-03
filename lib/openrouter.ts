@@ -500,6 +500,12 @@ async function runCascade(
   // director must be Sonnet 5.5, never Sonnet 5 / Opus).
   const seen = new Set<string>();
   const queue = slots.filter((x) => POOLED_PROVIDERS.has(x.provider) || (!seen.has(`${x.provider}:${x.model}`) && !!seen.add(`${x.provider}:${x.model}`)));
+  // …so a hedged call whose chain lists its last pooled relay once gets one more request to it: when every provider is
+  // running and none has answered after another hedge, a second request (another upstream account) races them
+  // (2026-12-03: code28 524, ToAPIs empty, DragonAPI silent — all for ~2 min on one video's plan, while DragonAPI
+  // answered another plan in 23 s; the video's automatic retry then took 18 s)
+  const backup = o.hedgeAfterMs ? [...queue].reverse().find((x) => POOLED_PROVIDERS.has(x.provider) && x.provider !== "toapis") : undefined;
+  if (backup && queue.filter((x) => x.provider === backup.provider && x.model === backup.model).length === 1) queue.push(backup);
   return new Promise<ChatResult>((resolve) => {
     const ctrls: AbortController[] = [];
     let next = 0;

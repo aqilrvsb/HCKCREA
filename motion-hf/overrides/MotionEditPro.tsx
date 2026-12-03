@@ -480,10 +480,15 @@ export const MotionEditPro: React.FC<ProProps> = (p) => {
     // above the face (else under it, above the captions); never with a scene, side words, a banner or a card up there
     const chipsList: PlacedChips[] = [];
     for (const raw of arr((p.direction as Record<string, unknown> | null | undefined)?.chips).slice(0, 2)) {
-      const s = fr(cue(raw.at as string | number, -1));
-      if (s < 0 || s <= hookEnd || inScene(s) || (ctaStart >= 0 && s >= ctaStart - fr(1.5))) continue;
-      const items = arr(raw.items).slice(0, 4).map((it) => ({ f: Math.max(s, fr(cue(it.at as string | number, s / fps))), text: txt(it.text, 32), emoji: emojiOf(it.emoji) }))
+      const at = fr(cue(raw.at as string | number, -1));
+      if (at < 0) continue;
+      // a list that starts under the hook title waits for it to end (it was dropped before: a client render lost its
+      // chips that way, 2026-12-03) — its items that were due meanwhile pop in one after another
+      const s = at <= hookEnd ? hookEnd + fr(0.3) : at;
+      if (inScene(s) || (ctaStart >= 0 && s >= ctaStart - fr(1.5))) continue;
+      const items = arr(raw.items).slice(0, 4).map((it) => ({ f: Math.max(s, fr(cue(it.at as string | number, at / fps))), text: txt(it.text, 32), emoji: emojiOf(it.emoji) }))
         .filter((it) => it.text).sort((a, b) => a.f - b.f);
+      for (let j = 1; j < items.length; j++) if (items[j].f < items[j - 1].f + fr(0.35)) items[j] = { ...items[j], f: items[j - 1].f + fr(0.35) };
       if (!items.length) continue;
       let e = raw.to !== undefined ? fr(cue(raw.to as string | number, items[items.length - 1].f / fps + 2.5)) : items[items.length - 1].f + fr(2.5);
       e = Math.min(Math.max(e, items[items.length - 1].f + fr(1.5)), s + fr(9), ctaStart >= 0 ? ctaStart : last);
