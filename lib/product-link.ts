@@ -17,7 +17,7 @@
 
 import { randomUUID } from "node:crypto";
 import { getTikHubConfig } from "@/lib/settings";
-import { followShareLinkToProductId } from "@/lib/scraper";
+import { followShareLink, isTikTokVideoUrl, tikhubShareLinkToProductId } from "@/lib/scraper";
 import { getMotionSearchProviders } from "@/lib/motion-search";
 import { orChatVision } from "@/lib/openrouter";
 import { rehostToContent } from "@/lib/b2";
@@ -67,46 +67,66 @@ function joinDescBlocks(blocks: any): string {
     .trim();
 }
 
+const NOT_PRODUCT = "Link ni link VIDEO / profil, bukan link produk. Buka produk (tekan beg kuning → produk) → Share → Copy link, dan paste link itu.";
+const NO_DATA = "TikTok Shop tak bagi data produk ni — biasanya produk dah tak dijual, disekat untuk Malaysia, atau link dah tamat. Buka produk di TikTok Shop → Share → Copy link baru, atau isi nama & gambar manual.";
+
 async function fromTikTok(url: string): Promise<{ name: string; images: string[]; text: string; price?: string } | { error: string }> {
-  let productId = tiktokProductId(url);
-  if (!productId) productId = await followShareLinkToProductId(url);
-  if (!productId) return { error: "Tak jumpa ID produk dalam link TikTok ni. Guna link produk / beg kuning." };
-
+  if (isTikTokVideoUrl(url)) return { error: NOT_PRODUCT };
   const cfg = await getTikHubConfig();
+  let productId = tiktokProductId(url);
+  if (!productId) {
+    const hop = await followShareLink(url);
+    productId = hop.id;
+    if (!productId && isTikTokVideoUrl(hop.final)) return { error: NOT_PRODUCT };
+    // TikTok's own redirect gave no id (an affiliate / new-style link): TikHub's web resolver
+    if (!productId && cfg.token) productId = await tikhubShareLinkToProductId(url, cfg.base, cfg.token);
+  }
+  if (!productId) return { error: "Tak jumpa ID produk dalam link TikTok ni (link mungkin dah tamat). Buka produk → Share → Copy link baru." };
   if (!cfg.token) return { error: "TikHub token belum di-set (admin)." };
-  const endpoint = `${cfg.base}/api/v1/tiktok/shop/web/fetch_product_detail_v3?product_id=${encodeURIComponent(productId)}&region=MY`;
 
-  let lastErr = "";
-  for (let attempt = 1; attempt <= 3; attempt++) {
+  // Malaysia first (two tries — TikHub's own hiccups), then the other regions side by side: a seller outside Malaysia
+  // answers "Request failed" for MY. A failed call is not charged; an answer without a product is (and ends the search).
+  type Got = { name: string; images: string[]; text: string; price?: string };
+  const once = async (region: string): Promise<{ got?: Got; empty?: true; err?: string }> => {
     try {
-      const res = await fetch(endpoint, {
+      const res = await fetch(`${cfg.base}/api/v1/tiktok/shop/web/fetch_product_detail_v3?product_id=${encodeURIComponent(productId!)}&region=${region}`, {
         headers: { Authorization: `Bearer ${cfg.token}` },
         signal: AbortSignal.timeout(45_000),
       });
       const j: any = await res.json().catch(() => null);
       if (!res.ok || (j?.code && Number(j.code) !== 200)) {
-        lastErr = `TikHub HTTP ${res.status}${j?.message ? `: ${String(j.message).slice(0, 120)}` : ""}`;
-      } else {
-        const comps: any[] = j?.data?.product_data?.page_config?.components_map || [];
-        const pi = comps.find((c) => c?.component_name === "product_info")?.component_data?.product_info || {};
-        const pm = pi.product_model || {}; // pre-late-2026 shape
-        const name = String(pi.title || pm.name || "").trim();
-        const imgs: any[] = Array.isArray(pi.images) && pi.images.length ? pi.images : Array.isArray(pm.images) ? pm.images : [];
-        const images = imgs
-          .map((im: any) => String(im?.url_list?.[0] || im?.url_list?.[1] || ""))
-          .filter((u) => /^https?:\/\//.test(u))
-          .slice(0, 3);
-        const text = joinDescBlocks(pi.desc_blocks) || String(pm.description || "");
-        const price = String(pi.price?.real_price || "").trim() || undefined;
-        if (name) return { name, images, text, price };
-        lastErr = "TikHub balas tanpa data produk (produk mungkin dah tiada / region).";
+        const why = String(j?.message || j?.detail?.message || "").slice(0, 120);
+        console.warn("[product-link] tikhub", res.status, region, productId, why.slice(0, 40));
+        return { err: res.status === 400 || /request failed/i.test(why) ? NO_DATA : `TikHub HTTP ${res.status}${why ? `: ${why}` : ""}` };
       }
+      const comps: any[] = j?.data?.product_data?.page_config?.components_map || [];
+      const pi = comps.find((c) => c?.component_name === "product_info")?.component_data?.product_info || {};
+      const pm = pi.product_model || {}; // pre-late-2026 shape
+      const name = String(pi.title || pm.name || "").trim();
+      const imgs: any[] = Array.isArray(pi.images) && pi.images.length ? pi.images : Array.isArray(pm.images) ? pm.images : [];
+      const images = imgs
+        .map((im: any) => String(im?.url_list?.[0] || im?.url_list?.[1] || ""))
+        .filter((u) => /^https?:\/\//.test(u))
+        .slice(0, 3);
+      const text = joinDescBlocks(pi.desc_blocks) || String(pm.description || "");
+      const price = String(pi.price?.real_price || "").trim() || undefined;
+      return name ? { got: { name, images, text, price } } : { empty: true };
     } catch (e: any) {
-      lastErr = `TikHub: ${e?.message || "network"}`;
+      return { err: `TikHub: ${e?.message || "network"}` };
     }
-    if (attempt < 3) await new Promise((r) => setTimeout(r, 1500 * attempt));
+  };
+  let lastErr = "";
+  for (let k = 0; k < 2; k++) {
+    const r = await once("MY");
+    if (r.got) return r.got;
+    if (r.empty) return { error: NO_DATA };
+    lastErr = r.err ?? lastErr;
+    if (k === 0) await new Promise((res) => setTimeout(res, 1500));
   }
-  return { error: lastErr || "TikHub gagal" };
+  const others = await Promise.all(["SG", "ID", "TH", "PH", "VN"].map((rg) => once(rg)));
+  const hit = others.find((r) => r.got)?.got;
+  if (hit) return hit;
+  return { error: lastErr || NO_DATA };
 }
 
 // ─── Shopee (via Google / Serper) ─────────────────────────────────────────

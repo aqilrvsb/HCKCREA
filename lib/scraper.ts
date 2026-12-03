@@ -115,15 +115,56 @@ export function extractTikTokProductId(url: string): string | null {
   // Last 13–20 digit run before the query string.
   const m = url.match(/(?:product|pdp(?:\/[^/?]+)*)\/(\d{13,20})(?:[/?#]|$)/i);
   if (m) return m[1];
-  // Fallback: any 15–20 digit run anywhere in the path.
   const u = (() => {
     try { return new URL(url); } catch { return null; }
   })();
   if (u) {
-    const m2 = u.pathname.match(/\/(\d{15,20})(?:\/|$)/);
-    if (m2) return m2[1];
+    // a product id carried as a query parameter (affiliate / share redirects)
+    for (const k of ["product_id", "productId"]) {
+      const v = u.searchParams.get(k);
+      if (v && /^\d{15,20}$/.test(v)) return v;
+    }
+    // Fallback: any 15–20 digit run in the path — never a video / photo / live / user id (a video's 19-digit id
+    // sent to the product API answers 400 "Request failed")
+    if (!isTikTokVideoUrl(url)) {
+      const m2 = u.pathname.match(/\/(\d{15,20})(?:\/|$)/);
+      if (m2) return m2[1];
+    }
   }
   return null;
+}
+
+/** A TikTok video / photo post / LIVE / profile link (not a product). */
+export function isTikTokVideoUrl(url: string): boolean {
+  try {
+    const p = new URL(url).pathname;
+    return /\/(video|photo|v|live)\/\d|^\/@[^/]+\/?$|\/@[^/]+\/live/i.test(p);
+  } catch {
+    return false;
+  }
+}
+
+/** Follow a share link's redirects: the product id it lands on (if any) and the last URL reached. */
+export async function followShareLink(shareUrl: string): Promise<{ id: string | null; final: string }> {
+  let url = shareUrl;
+  try {
+    for (let hop = 0; hop < 5; hop++) {
+      const res = await fetch(url, {
+        method: "GET",
+        redirect: "manual",
+        headers: { "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15" },
+        signal: AbortSignal.timeout(15_000),
+      });
+      const loc = res.headers.get("location");
+      if (!loc) break;
+      url = new URL(loc, url).toString();
+      const pid = extractTikTokProductId(url);
+      if (pid) return { id: pid, final: url };
+    }
+  } catch {
+    /* the last URL reached */
+  }
+  return { id: extractTikTokProductId(url), final: url };
 }
 
 // Resolve a TikTok share link (vt.tiktok.com / vm.tiktok.com / any affiliate
@@ -137,30 +178,22 @@ export function extractTikTokProductId(url: string): string | null {
 // .../view/product/{id} URL it lands on. No API key needed. Exported so the
 // save-product route can resolve a short link the user pastes into Beg Kuning.
 export async function followShareLinkToProductId(shareUrl: string): Promise<string | null> {
+  return (await followShareLink(shareUrl)).id;
+}
+
+/** TikHub's web share-link resolver (the app/v3 one 404s since 2026): the product id, or null. Charged only on success. */
+export async function tikhubShareLinkToProductId(shareUrl: string, base: string, token: string): Promise<string | null> {
   try {
-    let url = shareUrl;
-    for (let hop = 0; hop < 5; hop++) {
-      const res = await fetch(url, {
-        method: "GET",
-        redirect: "manual", // read the Location header ourselves (Node runtime)
-        headers: { "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15" },
-        signal: AbortSignal.timeout(15_000),
-      });
-      const loc = res.headers.get("location");
-      if (loc) {
-        const abs = new URL(loc, url).toString();
-        const pid = extractTikTokProductId(abs);
-        if (pid) return pid;
-        url = abs; // keep following
-        continue;
-      }
-      // No more redirects — final URL might already carry the id.
-      return extractTikTokProductId(url);
-    }
+    const res = await fetch(`${base}/api/v1/tiktok/shop/web/fetch_product_id_by_share_link?share_link=${encodeURIComponent(shareUrl)}&region=MY`, {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(25_000),
+    });
+    const j: any = await res.json().catch(() => null);
+    const pid = j?.data?.product_id;
+    return res.ok && pid && /^\d{13,20}$/.test(String(pid)) ? String(pid) : null;
   } catch {
-    /* fall through */
+    return null;
   }
-  return null;
 }
 
 async function resolveShareLinkToProductId(
@@ -172,21 +205,8 @@ async function resolveShareLinkToProductId(
   const followed = await followShareLinkToProductId(shareUrl);
   if (followed) return followed;
 
-  // 2) Legacy TikHub helper — kept in case the endpoint is restored.
-  try {
-    const endpoint = `${base}/api/v1/tiktok/app/v3/fetch_product_id_by_share_link?share_link=${encodeURIComponent(shareUrl)}`;
-    const res = await fetch(endpoint, {
-      method: "GET",
-      headers: { Authorization: `Bearer ${token}` },
-      signal: AbortSignal.timeout(20_000),
-    });
-    if (!res.ok) return null;
-    const json = await res.json().catch(() => null);
-    const pid = json?.data?.product_id || json?.data?.id || json?.product_id || null;
-    return pid ? String(pid) : null;
-  } catch {
-    return null;
-  }
+  // 2) TikHub's web share-link resolver
+  return tikhubShareLinkToProductId(shareUrl, base, token);
 }
 
 // ──────────────────────────────────────────────────────────────────────────
