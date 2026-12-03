@@ -5177,6 +5177,43 @@ upload_image = web_image.pip_install("boto3==1.34.0")
 #   GET  /check   (server → Modal, MOTION_SECRET)    job status / progress / result
 #   POST /upload  (browser → Modal, signed URL)      client video → B2 (bypasses
 #                 Vercel's 4.5MB body cap and the Supabase 50MB storage cap)
+# Tarik Info (a TikTok Shop share link → the product): TikTok's product page carries the product only for a viewer in its
+# market. From Vercel (US) a Malaysian seller's page comes back without it, and TikHub had no data for the same product
+# either (2026-12-03, a client's link — from Southeast Asia the page had the whole product). This reads the signed product
+# page from Southeast Asia and returns its product_info block (lib/product-link falls back to it).
+TT_PAGE_UA = ("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) "
+              "Version/17.0 Mobile/15E148 Safari/604.1")
+
+
+@app.function(image=web_image, region="ap-southeast", cpu=0.25, memory=256, timeout=60, scaledown_window=IDLE_JOB)
+def tt_page(url: str) -> dict:
+    import urllib.request
+    req = urllib.request.Request(url, headers={"User-Agent": TT_PAGE_UA, "Accept-Language": "ms-MY,ms;q=0.9,en;q=0.8"})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        html = r.read().decode("utf-8", "replace")
+    m = re.search(r'<script[^>]*id="__MODERN_ROUTER_DATA__"[^>]*>([\s\S]*?)</script>', html)
+    if not m:
+        return {"ok": False, "error": "no product data on the page"}
+    found: dict = {}
+
+    def walk(o, depth: int = 0) -> None:
+        if found or depth > 14:
+            return
+        if isinstance(o, dict):
+            if o.get("component_name") == "product_info":
+                found["pi"] = (o.get("component_data") or {}).get("product_info")
+                return
+            for v in o.values():
+                walk(v, depth + 1)
+        elif isinstance(o, list):
+            for v in o:
+                walk(v, depth + 1)
+
+    walk(json.loads(m.group(1)))
+    pi = found.get("pi")
+    return {"ok": True, "product_info": pi} if pi else {"ok": False, "error": "no product_info"}
+
+
 @app.function(image=upload_image, secrets=SECRETS, timeout=900)
 @modal.concurrent(max_inputs=20)
 @modal.asgi_app()
@@ -5262,6 +5299,18 @@ def api():
         try:
             url = await clip_zip.remote.aio(list(payload.get("items") or []), key)
             return {"ok": True, "url": url}
+        except Exception as e:  # noqa: BLE001
+            return JSONResponse({"ok": False, "error": str(e)[:300]}, status_code=500)
+
+    @web.post("/tt-page")
+    async def tt_page_(payload: dict):
+        if not _authorised(str(payload.get("secret") or "")):
+            return JSONResponse({"ok": False, "error": "unauthorised"}, status_code=401)
+        url = str(payload.get("url") or "")
+        if not re.match(r"^https://([a-z0-9-]+\.)*tiktok\.com/", url) or len(url) > 3000:
+            return JSONResponse({"ok": False, "error": "bad url"}, status_code=400)
+        try:
+            return await tt_page.remote.aio(url)
         except Exception as e:  # noqa: BLE001
             return JSONResponse({"ok": False, "error": str(e)[:300]}, status_code=500)
 

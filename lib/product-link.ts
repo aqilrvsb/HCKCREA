@@ -17,6 +17,7 @@
 
 import { randomUUID } from "node:crypto";
 import { getTikHubConfig } from "@/lib/settings";
+import { getMotionConfig } from "@/lib/motion";
 import { followShareLink, isTikTokVideoUrl, tikhubShareLinkToProductId } from "@/lib/scraper";
 import { getMotionSearchProviders } from "@/lib/motion-search";
 import { orChatVision } from "@/lib/openrouter";
@@ -102,6 +103,25 @@ async function fromTikTokPage(pageUrl: string): Promise<TikTokGot | null> {
   }
 }
 
+/** The same signed product page read from Southeast Asia (Modal tt_page): TikTok gives a US server (Vercel) the page
+ *  WITHOUT the product of a seller that only sells in Malaysia / the region (2026-12-03: a client's link failed; from
+ *  Southeast Asia the page had it all, and TikHub had nothing). Null when that fails too. */
+async function fromTikTokPageSEA(pageUrl: string): Promise<TikTokGot | null> {
+  try {
+    const cfg = await getMotionConfig({ work: "clipper" });
+    if (!cfg) return null;
+    const r = await fetch(`${cfg.api_url}/tt-page`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ secret: cfg.secret, url: pageUrl }),
+      signal: AbortSignal.timeout(45_000),
+    });
+    const j: any = r.ok ? await r.json().catch(() => null) : null;
+    return j?.ok && j.product_info ? productInfo(j.product_info) : null;
+  } catch {
+    return null;
+  }
+}
+
 /** TikTok's product_info block (page or TikHub) → name / photos / text / price; null without a name. */
 function productInfo(pi: any): TikTokGot | null {
   const pm = pi?.product_model || {}; // pre-late-2026 shape
@@ -135,7 +155,10 @@ async function fromTikTok(url: string): Promise<TikTokGot | { error: string }> {
   if (signed) {
     const page = await fromTikTokPage(signed);
     if (page) return page;
-    console.warn("[product-link] tiktok page gave no product", productId);
+    // TikTok hides a regional seller's product from a US server: read the same page from Southeast Asia
+    const sea = await fromTikTokPageSEA(signed);
+    if (sea) return sea;
+    console.warn("[product-link] tiktok page gave no product (here or from Southeast Asia)", productId);
   }
   if (!cfg.token) return { error: "TikHub token belum di-set (admin)." };
 
