@@ -482,28 +482,48 @@ export const MotionEditPro: React.FC<ProProps> = (p) => {
     for (const raw of arr((p.direction as Record<string, unknown> | null | undefined)?.chips).slice(0, 2)) {
       const at = fr(cue(raw.at as string | number, -1));
       if (at < 0) continue;
-      // a list that starts under the hook title waits for it to end (it was dropped before: a client render lost its
-      // chips that way, 2026-12-03) — its items that were due meanwhile pop in one after another
-      const s = at <= hookEnd ? hookEnd + fr(0.3) : at;
-      if (inScene(s) || (ctaStart >= 0 && s >= ctaStart - fr(1.5))) continue;
-      const items = arr(raw.items).slice(0, 4).map((it) => ({ f: Math.max(s, fr(cue(it.at as string | number, at / fps))), text: txt(it.text, 32), emoji: emojiOf(it.emoji) }))
+      const said = arr(raw.items).slice(0, 4).map((it) => ({ f: Math.max(at, fr(cue(it.at as string | number, at / fps))), text: txt(it.text, 32), emoji: emojiOf(it.emoji) }))
         .filter((it) => it.text).sort((a, b) => a.f - b.f);
+      if (!said.length) continue;
+      const lastF = said[said.length - 1].f;
+      const end0 = raw.to !== undefined ? fr(cue(raw.to as string | number, lastF / fps + 2.5)) : lastF + fr(2.5);
+      // its own length (the speaker's pace), and the shortest that still reads (every item ≥ ~1.8 s on screen)
+      const want = Math.min(Math.max(end0, lastF + fr(1.5)) - at, fr(9));
+      const need = Math.min(want, Math.max(fr(2.2), (said.length - 1) * fr(0.45) + fr(1.8)));
+      const limit = ctaStart >= 0 ? ctaStart : last;
+      const busy = (a: number, b: number) => scenes.some((x) => a < x.e && b > x.s) || floats.some((x) => a < x.e && b > x.s)
+        || sides.some((x) => a < x.e && b > x.s) || banners.some((x) => a < x.e && b > x.s) || heads.some((x) => a < x.e && b > x.s)
+        || broll.some((x) => a < x.e + 4 && b > x.s - 4) || chipsList.some((x) => a < x.e + 6 && b > x.s - 6);
+      const stackH = (txt(raw.title, 30) ? 44 : 0) + said.length * 90;
+      // above the face (else under it, above the captions); -1 = no room beside this face
+      const topFor = (a: number, b: number) => {
+        const near = faces.filter((x) => x.t >= a / fps - 0.3 && x.t <= b / fps + 0.3);
+        const fTop = near.length ? Math.min(...near.map((x) => x.y)) * 1920 : 760;
+        const fBot = near.length ? Math.max(...near.map((x) => x.y + x.h)) * 1920 : 1100;
+        const capTop = cap.on ? capCenter - 150 : 1650;
+        return fTop - 50 - stackH >= 250 ? Math.max(250, fTop - 50 - stackH) : fBot + 40 + stackH <= capTop ? fBot + 40 : -1;
+      };
+      // where it goes: its own moment (after the hook title), else right after whatever is on screen then (a recap of
+      // what was just said) — never more than ~10 s after it. Its own length first, else the shortest. (The director
+      // often puts a list under the hook or beside a scene / headline: two of two test renders lost their chips, 2026-12-03.)
+      const from = Math.max(at, hookEnd + fr(0.3));
+      const starts = [from, ...[...scenes, ...floats, ...sides, ...banners, ...heads, ...broll, ...chipsList].map((x) => x.e + fr(0.3))]
+        .filter((f) => f >= from && f <= at + fr(10)).sort((x, y) => x - y);
+      let s = -1, e = -1, top = -1;
+      for (const f of starts) {
+        for (const len of want > need ? [want, need] : [need]) {
+          if (f + len > limit - fr(0.2) || busy(f, f + len)) continue;
+          const t = topFor(f, f + len);
+          if (t >= 0) { s = f; e = f + len; top = t; break; }
+        }
+        if (s >= 0) break;
+      }
+      if (s < 0) continue;
+      // the items keep the speaker's order and spacing, squeezed into the window when it had to be shorter
+      const k = lastF > at ? Math.min(1, Math.max(0, (e - s - fr(1.8)) / (lastF - at))) : 0;
+      const items = said.map((it) => ({ ...it, f: s + Math.round((it.f - at) * k) }));
       for (let j = 1; j < items.length; j++) if (items[j].f < items[j - 1].f + fr(0.35)) items[j] = { ...items[j], f: items[j - 1].f + fr(0.35) };
-      if (!items.length) continue;
-      let e = raw.to !== undefined ? fr(cue(raw.to as string | number, items[items.length - 1].f / fps + 2.5)) : items[items.length - 1].f + fr(2.5);
-      e = Math.min(Math.max(e, items[items.length - 1].f + fr(1.5)), s + fr(9), ctaStart >= 0 ? ctaStart : last);
-      const nextScene = scenes.find((x) => x.s > s);
-      if (nextScene && e > nextScene.s) e = nextScene.s;
-      if (e - s < fr(1.5) || chipsList.some((x) => s < x.e + 6 && e > x.s - 6) || sides.some((x) => s < x.e && e > x.s) || banners.some((x) => s < x.e && e > x.s)
-        || floats.some((x) => s < x.e && e > x.s) || broll.some((x) => s < x.e + 4 && e > x.s - 4)) continue;
       const title = txt(raw.title, 30) || undefined;
-      const stackH = (title ? 44 : 0) + items.length * 90;
-      const near = faces.filter((x) => x.t >= s / fps - 0.3 && x.t <= e / fps + 0.3);
-      const fTop = near.length ? Math.min(...near.map((x) => x.y)) * 1920 : 760;
-      const fBot = near.length ? Math.max(...near.map((x) => x.y + x.h)) * 1920 : 1100;
-      const capTop = cap.on ? capCenter - 150 : 1650;
-      const top = fTop - 50 - stackH >= 250 ? Math.max(250, fTop - 50 - stackH) : fBot + 40 + stackH <= capTop ? fBot + 40 : -1;
-      if (top < 0) continue;
       chipsList.push({ s, e, title, items, top: Math.round(top), align: chipsList.length % 2 ? 'right' : 'left' });
     }
 
