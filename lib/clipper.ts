@@ -244,6 +244,7 @@ FIELDS PER CLIP:
   • a question or claim made early + the answer given much later (the rambling in between dropped);
   • a list told across the video ("3 tanda…", "2 kesilapan…") — each point from where it is said.
   Each part is a complete thought (≥ 3 s, whole sentences), parts never overlap, the parts' lengths added up stay within the length limits. A stitched clip gives "parts" INSTEAD of "from" / "to", and no "flash".
+  In a part of the video longer than ~8 minutes, include 1–3 stitched candidates whenever the material allows (a payoff-first cut, a question + its answer, a list across the video) — the judges keep only the strong ones.
 - "title": ≤ 8 words, the catchy post title. NEVER first person (no "saya / aku / gue / I / my") — the client posting it is not the speaker: name the speaker or their role from the video title / channel ("Dr. X dedah…", "Host bongkar…", "CEO explains…") or use curiosity framing ("Fakta sebenar tentang…", "Kenapa ramai gagal…").
 - "hook": ≤ 6 words, the on-screen hook text for the first 2.5 s — the clip's promise, punchy, in the speaker's words or meaning (not a copy of the title).
 - "scores": {"hook", "flow", "value", "payoff"} and "score" — see SCORE EACH CLIP.
@@ -529,7 +530,12 @@ JSON only.`;
         const raw = extractJson(r.content);
         director ??= `${(r as any).provider ?? "?"}/${(r as any).model ?? "?"}`;
         if (raw?.summary) summaries[k] = String(raw.summary).replace(/\s+/g, " ").trim();
-        return fresh(validateClips(raw, lines, heatmap, o, meta.duration, shown, true));
+        const got = fresh(validateClips(raw, lines, heatmap, o, meta.duration, shown, true));
+        if (process.env.CLIPPER_DEBUG) {
+          const rawParts = (Array.isArray(raw?.clips) ? raw.clips : []).filter((c: any) => Array.isArray(c?.parts));
+          console.log(`[clipper] part ${k}: ${raw?.clips?.length ?? 0} raw, ${rawParts.length} stitched raw ${JSON.stringify(rawParts.map((c: any) => c.parts)).slice(0, 400)} → ${got.length} valid, ${got.filter((c) => c.parts).length} stitched`);
+        }
+        return got;
       } catch { /* retry */ }
     }
     return [] as ClipperClip[];
@@ -540,6 +546,12 @@ JSON only.`;
     if (!pool.some((k) => partsOverlap(c, k) > 0.5)) pool.push(c);
   }
   const short = pool.slice(0, Math.min(60, Math.max(cnt.max + 6, Math.ceil(cnt.max * 1.8))));
+  // STITCHED clips (research 2026-12-03): one pass over the whole video for 2–4 distant moments that make a stronger
+  // clip together — never on lines the picks above use; the judges keep only the strong ones
+  if (meta.duration >= 480 && shown.length <= 1500 && short.length && (!opts.deadline || Date.now() < opts.deadline - 120_000)) {
+    const extra = await stitchPass({ system, head, shown, lines, heatmap, o, meta, taken: [...taken, ...short], lineIdAt, deadline: opts.deadline }).catch(() => []);
+    for (const c of extra) if (!short.some((k) => partsOverlap(c, k) > 0.5)) short.push(c);
+  }
   if (!short.length) {
     // no AI picks: the analysis fails and its fee comes back — never the old loudness-only stand-in (the owner's call,
     // 2026-11-11: quality over a weaker result). director null = no model answered at all (DragonAPI down / no balance).
@@ -558,10 +570,58 @@ JSON only.`;
     ? Math.max(cnt.min, Math.min(cnt.max, ranked.filter((c) => c.score >= 60).length))
     : o.count;
   const clips = ranked.slice(0, n);
+  // a strong stitched clip keeps a place (it would otherwise fall just under the cut): it takes the weakest slot
+  // (judges score an unusual cut a little lower: ≥ 50 and kept by both judges is enough)
+  const stitched = ranked.find((c) => c.parts && c.score >= 50);
+  if (process.env.CLIPPER_DEBUG) console.log(`[clipper] stitched in the ranking: ${JSON.stringify(ranked.filter((c) => c.parts).map((c) => [c.title, c.score]))}`);
+  if (stitched && !clips.includes(stitched) && clips.length) clips[clips.length - 1] = stitched;
   const summary = (summaries.find(Boolean) && parts.length > 1
     ? summaries.filter(Boolean).slice(0, 3).join(" ")
     : summaries[0] || "").slice(0, 400);
   return { summary, clips, director, fallback: false };
+}
+
+/** The stitch pass: the whole transcript once more, asking ONLY for stitched clips (2–4 moments ≥ 45 s apart, in play
+ *  order) on lines no other candidate uses. Validated like any clip; [] when the model offers none that hold up. */
+async function stitchPass(o: {
+  system: string; head: string; shown: Line[]; lines: Line[]; heatmap: HeatPoint[]; o: ClipperOptions;
+  meta: { duration: number }; taken: { start: number; end: number; parts?: ClipPart[]; title?: string }[];
+  lineIdAt: (t: number, key: "start" | "end") => number; deadline?: number;
+}): Promise<ClipperClip[]> {
+  const used = o.taken.flatMap((t) => clipParts(t).map((p) => `L${o.lineIdAt(p.start, "start")}–L${o.lineIdAt(p.end, "end")}`)).slice(0, 80);
+  const block = o.shown.map((l, i) => lineRow(l, i + 1, o.heatmap)).join("\n");
+  const r = await orChat({
+    modelKey: "model_motion",
+    systemPrompt: o.system,
+    userPrompt: `${o.head}
+TASK: STITCHED CLIPS ONLY. Find up to 3 clips that each join 2–${MAX_PARTS} moments from DIFFERENT places in the video (every part at least 45 s away from the others) into one stronger clip, in play order: a payoff / punchline first then the setup that leads to it, a question or claim + the answer given much later, or a list told across the video. Each part a complete thought (≥ 3 s). Return them with "parts" (no "from" / "to"). None that truly works → {"clips": []}.
+NEVER use these lines (other clips already use them): ${used.join("; ") || "none"}
+TRANSCRIPT (ID start|end${o.heatmap.length ? "|interest" : ""} [speaker:] text [audio tags]):
+---
+${block}
+---
+JSON only.`,
+    temperature: 0.4,
+    maxTokens: 3000,
+    timeoutMs: 150_000,
+    hedgeAfterMs: 60_000,
+    stream: true,
+    validate: (c) => { try { return Array.isArray(extractJson(c)?.clips); } catch { return false; } },
+    ...(o.deadline ? { deadline: o.deadline - 75_000 } : {}),
+    logFeature: "clipper_director",
+  });
+  if (!r.ok || !r.content) return [];
+  const raw = extractJson(r.content);
+  const got = validateClips(raw, o.lines, o.heatmap, o.o, o.meta.duration, o.shown, true)
+    .filter((c) => c.parts && c.parts.length >= 2)
+    // genuinely stitched: the parts apart (a short gap is just a normal clip with a cut)
+    .filter((c) => c.parts!.every((p, i) => c.parts!.every((q, j) => i === j || Math.min(Math.abs(p.start - q.end), Math.abs(q.start - p.end)) >= 30)))
+    .filter((c) => !overlapsTaken(c, o.taken));
+  if (process.env.CLIPPER_DEBUG) {
+    const v = validateClips(raw, o.lines, o.heatmap, o.o, o.meta.duration, o.shown, true);
+    console.log(`[clipper] stitch pass: ${(raw?.clips ?? []).length} raw ${JSON.stringify((raw?.clips ?? []).map((c: any) => c.parts)).slice(0, 500)} → valid ${v.length} ${JSON.stringify(v.map((c) => c.parts ?? [c.start, c.end]))} → kept ${got.length}`);
+  }
+  return got.slice(0, 3);
 }
 
 /** Two judges (the same director, the candidates in opposite orders — cancels position bias) score every candidate
@@ -650,6 +710,7 @@ Return ONLY JSON: {"clips": [{"c": "C…", "verdict": "ok" | "fix" | "reject", "
     const final = interest !== null ? 0.55 * judge + 0.25 * c.score + 0.2 * interest * 100 : 0.7 * judge + 0.3 * c.score;
     out.push({ ...base, score: Math.max(1, Math.min(100, Math.round(final))), ...(scores ? { scores } : {}) });
   }
+  if (process.env.CLIPPER_DEBUG) console.log(`[clipper] judges: ${clips.filter((c) => c.parts).length} stitched in, ${out.filter((c) => c.parts).length} kept`);
   if (!out.length) return clips;
   out.sort((a, z) => z.score - a.score);
   const kept: ClipperClip[] = [];
