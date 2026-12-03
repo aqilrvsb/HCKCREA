@@ -47,8 +47,10 @@ export type Provider = "openrouter" | "grsai" | "dragon" | "code28" | "toapis";
 /** A stored provider name → a known Provider (anything unknown = openrouter). */
 export const asProvider = (p: unknown): Provider =>
   p === "grsai" || p === "dragon" || p === "code28" || p === "toapis" ? p : "openrouter";
-/** Relays over a pool of upstream Claude accounts (Kiro): a stalled request is rescued by sending the same model again. */
-const POOLED_PROVIDERS = new Set<Provider>(["dragon", "code28"]);
+/** Relays over a pool of upstream Claude accounts (Kiro): a stalled request is rescued by sending the same model again.
+ *  ToAPIs' (cheap) claude-sonnet-5-5 is one too (2026-12-03: same msg_011Che… ids as code28; with thinking on it
+ *  burned all 2600 tokens and returned an empty answer after ~30 s) — it gets reasoning_effort "none" like the others. */
+const POOLED_PROVIDERS = new Set<Provider>(["dragon", "code28", "toapis"]);
 /** Per-attempt cap on a pooled relay when the caller gives none (8k tokens of Sonnet 5.5 finish well inside it). */
 const POOLED_DEFAULT_TIMEOUT_MS = 150_000;
 
@@ -166,7 +168,8 @@ export function noteCode28Result(keyIndex: number | undefined, ok: boolean, erro
 const code28Cool = (i: number, cache?: Record<string, any>) =>
   Math.max(code28Cooling.get(i) ?? 0, Number(cache?.[`code28_cooldown_${i}`]?.until) || 0) > Date.now();
 
-/** The chain exactly as configured — owner's rule 2026-11-30: "aia → DragonAPI → aia special → ToAPIs, only this".
+/** The chain exactly as configured — owner's rule 2026-12-03: code28 (aia) → ToAPIs → DragonAPI for Motion, CLIPPER and
+ *  every other AI feature (the others keep their Gemini backups after DragonAPI).
  *  A code28 slot uses the key it names (keyIndex; none = key 0, the cheapest "aia"); no extra keys are added. A code28
  *  pool that just said "no free account" (cooldown, shared across servers) moves to the END of the chain instead of
  *  being tried first, so a video doesn't lose ~30 s per call on an empty pool; it is still tried last, never dropped.

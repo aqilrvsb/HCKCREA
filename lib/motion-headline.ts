@@ -327,12 +327,28 @@ export async function enrichHeadlines(heads: HeadlinePlan[], context: string,
   };
   return Promise.all(heads.map(async (h, hi) => {
     if (h.kind === "over") return h;
-    const q = qs[hi];
+    let q = qs[hi];
     if (!q) return h;
+    // the picture is checked against the whole headline on screen (what the moment says), not one word
+    const text = [h.lead, h.big, h.box].filter(Boolean).join(" ");
+    const src = h.about === "product" ? { source: "google" as const } : h.about === "story" ? { source: "stock" as const } : {};
     try {
-      // the picture is checked against the whole headline on screen (what the moment says), not one word
-      const found = await findBroll(h.kind, q, [h.lead, h.big, h.box].filter(Boolean).join(" "), topic, {
-        said: saidAt(h), page: nth[hi], ...(h.about === "product" ? { source: "google" as const } : h.about === "story" ? { source: "stock" as const } : {}) });
+      // a search an earlier panel already runs (the AI wrote the same query twice, or this one borrowed it): this
+      // panel's own words get their own search — every panel its own subject, not the next result of the same one
+      let pg = nth[hi];
+      if (pg > 0 && text) {
+        const own = await toStockQuery(text, topic).catch(() => "");
+        if (own && !qs.some((x) => x.toLowerCase() === own.toLowerCase())) { q = own; pg = 0; }
+      }
+      let found = await findBroll(h.kind, q, text, topic, { said: saidAt(h), page: pg, ...src });
+      // nothing fit that search: once more from the panel's own words (2026-12-03: a panel was left without a picture)
+      if (!found && text) {
+        const alt = await toStockQuery(text, topic).catch(() => "");
+        if (alt && alt.toLowerCase() !== q.toLowerCase()) {
+          const again = await findBroll(h.kind, alt, text, topic, { said: saidAt(h), ...src });
+          if (again) { q = alt; found = again; }
+        }
+      }
       return found ? { ...h, query: q, ...found } : { ...h, query: q, candidates: [] };
     } catch {
       return h;

@@ -178,12 +178,17 @@ export async function POST(req: Request) {
 
   let variant = sig && fits ? ref!.variants?.[sig] : undefined;
   if (made && fits && !variant) {
-    const { data: cur } = await admin.from("history").select("metadata").eq("id", jobId).maybeSingle();
-    const m = (cur?.metadata as any) ?? {};
-    const prior = (m.previews ?? {})[key] as Polished | undefined;
-    // kept only on the polish it was made from (another server's polish won meanwhile: made again for that one)
-    if (prior && prior.at === (ref as Polished).at) {
+    // the analysis row's metadata is one JSON value: two previews saving at once (another layout, the Overlay editor)
+    // can overwrite each other — read back, and merge again when ours is gone (≤ 3 tries), so a variant isn't made twice
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const { data: cur } = await admin.from("history").select("metadata").eq("id", jobId).maybeSingle();
+      const m = (cur?.metadata as any) ?? {};
+      const prior = (m.previews ?? {})[key] as Polished | undefined;
+      // kept only on the polish it was made from (another server's polish won meanwhile: made again for that one)
+      if (!prior || prior.at !== (ref as Polished).at) break;
       variant = made;
+      if (prior.variants?.[sig]) break; // saved (by this request, or the same variant by another)
+      if (attempt > 0) await new Promise((res) => setTimeout(res, 150 + Math.random() * 350));
       const kept = Object.fromEntries(Object.entries({ ...(prior.variants ?? {}), [sig]: made })
         .sort((x, y) => (y[1].at ?? 0) - (x[1].at ?? 0)).slice(0, 6));
       await admin.from("history").update({ metadata: { ...m, previews: { ...(m.previews ?? {}), [key]: { ...prior, variants: kept } } } }).eq("id", jobId);
