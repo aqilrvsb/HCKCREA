@@ -8,7 +8,8 @@ import { orChat, withDeadline } from "@/lib/openrouter";
 import { HOOK_SOUND_COUNT } from "@/lib/motion-hook-sounds";
 import { clipPolish } from "@/lib/clipper-polish";
 import { alignWords, clipPicks, reusePolish, userCaptionFixes } from "@/lib/clipper-preview";
-import { applySpelling, enrichHeadlines, fixPlanText, spellPairs } from "@/lib/motion-headline";
+import { applySpelling, enrichHeadlines, fixPlanText, spellPairs, type HeadlinePlan } from "@/lib/motion-headline";
+import { overlayHeadlines } from "@/lib/clipper-overlay";
 import { ingredientShots, type IngredientShot } from "@/lib/motion-ingredients";
 import { alertAiDown } from "@/lib/ai-down-alert";
 
@@ -40,12 +41,24 @@ async function clipCaptionPlan(input: EditInput, words: PlanWord[], duration: nu
   // fresh headlines (no Studio preview to reuse): their pictures and their spelling check side by side, like the preview
   const freshHeads = fresh?.headlines ?? [];
   const topicText = input.clip?.topic || input.clip?.title || "";
+  // the client's overlay choice the Studio preview didn't make yet: made here (with their instructions the headlines are
+  // written again — the AI's own set isn't searched for pictures first)
+  const ov = input.clip?.overlay;
+  const ovTodo = !!ov && !ov.ready && (ov.style !== "ai" || !!ov.note);
   // (headlines reused from an older preview still pass the final text check: no vulgar word on screen)
-  const picked = reused?.headlines.length ? applySpelling(reused.headlines, new Map<string, string>())
+  let picked = reused?.headlines.length ? applySpelling(reused.headlines, new Map<string, string>())
+    : ovTodo && ov!.note ? freshHeads
     : await Promise.all([
       enrichHeadlines(freshHeads, topicText, words).catch(() => freshHeads),
       spellPairs(freshHeads, topicText, deadline + 15_000).catch(() => new Map<string, string>()),
     ]).then(([heads, pairs]) => applySpelling(heads, pairs));
+  if (ovTodo) {
+    const base = picked;
+    picked = await overlayHeadlines({
+      base: base as HeadlinePlan[], words, duration, title: input.clip?.title ?? "", context: topicText, style: ov!.style, note: ov!.note,
+      hookSec: input.clip?.hook_sec, deadline: Math.max(deadline, Date.now() + 50_000),
+    }).catch(() => base as HeadlinePlan[]);
+  }
   // the client's own overlay (Studio "🎬 Overlay"): corrected words and / or their B-roll in place of the AI's
   const own = input.clip?.broll_fix ?? [];
   const headlines = picked.map((h, i) => {
@@ -58,7 +71,8 @@ async function clipCaptionPlan(input: EditInput, words: PlanWord[], duration: nu
     };
   });
   return {
-    hook: input.clip?.hook ? { text: input.clip.hook } : null,
+    // the client's 5 / 7 s hook (else the renderer's default)
+    hook: input.clip?.hook ? { text: input.clip.hook, ...(input.clip.hook_sec ? { to: input.clip.hook_sec } : {}) } : null,
     accent: "#FFD93B",
     mood: "upbeat" as const,
     captions: { on: input.captions !== false, style: input.locks?.captionLook === "tiktok" ? "tiktok" : "pop", pos: input.captionPos ?? "low", maxWords: 3 },
@@ -178,6 +192,19 @@ export async function POST(req: Request) {
     // the director wrote from the raw transcript: the fixer's corrections reach every text it shows too (its own
     // spelling check of those texts ran beside the picture searches, inside directEdit)
     const plan = fixes.length ? fixPlanText(rawPlan, words.map((w: { w: string }) => w.w), fixes) : rawPlan;
+    // CLIPPER styled clip: the client's hook length, and every headline in their overlay layout (their instructions
+    // already went to the director)
+    if (input?.clip) {
+      if (input.clip.hook_sec && plan.hook) plan.hook = { ...plan.hook, to: input.clip.hook_sec };
+      const ov = input.clip.overlay;
+      if (ov && ov.style !== "ai" && plan.headlines?.length) {
+        const heads = plan.headlines;
+        plan.headlines = await withDeadline(t0 + PLAN_BUDGET_MS, () => overlayHeadlines({
+          base: heads, words, duration, title: input.clip?.title ?? "", context: input.clip?.topic || input.clip?.title || "",
+          style: ov.style, note: "", hookSec: input.clip?.hook_sec, deadline: Math.min(t0 + PLAN_BUDGET_MS, Date.now() + 60_000),
+        })).catch(() => heads);
+      }
+    }
     const { data: cur } = await admin.from("history").select("metadata").eq("id", id).maybeSingle();
     await admin
       .from("history")

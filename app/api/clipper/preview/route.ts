@@ -4,26 +4,30 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { isTabAllowedForUser } from "@/lib/partner-tab-gate";
 import { clipPolish } from "@/lib/clipper-polish";
 import { getMotionConfig } from "@/lib/motion";
-import { HEADLINE_VERSION, applySpelling, enrichHeadlines, fixHeadlineWords, spellPairs } from "@/lib/motion-headline";
+import { HEADLINE_VERSION, applySpelling, enrichHeadlines, fixHeadlineWords, spellPairs, type HeadlinePlan } from "@/lib/motion-headline";
 import { fixTranscript } from "@/lib/motion-captions";
 import { ingredientShots } from "@/lib/motion-ingredients";
-import { clipKey, previewWords, type PolishRef, type SrcFaces, type TLine } from "@/lib/clipper-preview";
+import { clipKey, previewWords, type PolishHeadline, type PolishRef, type SrcFaces, type TLine } from "@/lib/clipper-preview";
 import { clipContext } from "@/lib/clipper";
+import { hookSecOf, overlayHeadlines, overlayNoteOf, overlaySig, overlayStyleOf, styleHeadlines } from "@/lib/clipper-overlay";
 
-// POST /api/clipper/preview { job_id, start, end, title?, polish?, faces? } — the Studio's live preview of one clip:
+// POST /api/clipper/preview { job_id, start, end, title?, polish?, faces?, overlay?: { style, note, hook_sec } } — the Studio's live preview of one clip:
 // its words (from the analysis transcript, clip seconds); with polish, the keyword colours / emoji / zooms (one
 // quick AI call per clip, kept on the analysis row — the render reuses it, so the clip comes out the way the
 // preview showed it); with faces, the speaker's face 4× a second (Modal clip_faces — the preview keeps captions
 // clear of it and frames the speaker, as the render's face track does). Free, like the analysis.
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-export const maxDuration = 120;
+// the polish (~70 s at most), then the client's overlay variant (an AI call + B-roll) in the same request
+export const maxDuration = 300;
 
 // one warm instance serves many previews of the same analysis: its transcript is read once
 const TRANSCRIPTS = new Map<string, { at: number; lines: TLine[] }>();
 type Polished = PolishRef & { hv: number; at: number };
 // the polish being made per clip on this instance (job|clip): a second request waits for the same one
 const POLISHING = new Map<string, Promise<Polished>>();
+// the overlay variants being made (job|clip|style|note)
+const VARIANTS = new Map<string, Promise<{ headlines: PolishHeadline[]; at: number }>>();
 
 async function transcript(url: string): Promise<TLine[] | null> {
   const hit = TRANSCRIPTS.get(url);
@@ -146,9 +150,44 @@ export async function POST(req: Request) {
   // the AI's caption corrections in the words (each keeps its timing; the client's own edits go on top)
   const fixes = new Map(fits && Array.isArray(ref!.fixes) ? ref!.fixes : []);
   const shown = fixes.size ? words.map((w, i) => (fixes.has(i) ? { ...w, w: String(fixes.get(i)) } : w)) : words;
+
+  // the client's overlay choices (Studio "Gaya overlay" / "Arahan overlay"): the headlines in that layout / written
+  // with their instructions — made once per clip and choice (with polish), kept beside the polish for the render
+  const style = overlayStyleOf(b?.overlay?.style);
+  const note = overlayNoteOf(b?.overlay?.note);
+  const sig = overlaySig(style, note);
+  let variant = sig && fits ? ref!.variants?.[sig] : undefined;
+  if (sig && fits && !variant && b?.polish) {
+    const vkey = `${pkey}|${sig}`;
+    let making = VARIANTS.get(vkey);
+    if (!making) {
+      making = overlayHeadlines({
+        base: ref!.headlines as HeadlinePlan[], words: shown.map((w, i) => ({ i, w: w.w, t: w.t })), duration: end - start,
+        title: String(b?.title ?? "").replace(/\s+/g, " ").trim().slice(0, 90), context, style, note,
+        hookSec: hookSecOf(b?.overlay?.hook_sec), deadline: Date.now() + 60_000,
+      }).then((h) => ({ headlines: h as PolishHeadline[], at: Date.now() })).finally(() => VARIANTS.delete(vkey));
+      VARIANTS.set(vkey, making);
+    }
+    variant = await making.catch(() => undefined);
+    if (variant) {
+      const { data: cur } = await admin.from("history").select("metadata").eq("id", jobId).maybeSingle();
+      const m = (cur?.metadata as any) ?? {};
+      const prior = (m.previews ?? {})[key] as Polished | undefined;
+      // stored only on the polish it was made from (a newer polish meanwhile: its own variants are made again)
+      if (prior && prior.at === (ref as Polished).at) {
+        const kept = Object.fromEntries(Object.entries({ ...(prior.variants ?? {}), [sig]: variant })
+          .sort((x, y) => (y[1].at ?? 0) - (x[1].at ?? 0)).slice(0, 6));
+        await admin.from("history").update({ metadata: { ...m, previews: { ...(m.previews ?? {}), [key]: { ...prior, variants: kept } } } }).eq("id", jobId);
+      }
+    }
+  }
+  // until the variant is made, the AI's set moved into the chosen layout (no new pictures yet)
+  const heads = !fits ? [] : !sig ? ref!.headlines : variant ? variant.headlines : styleHeadlines(ref!.headlines ?? [], style);
   return NextResponse.json({
     ok: true, words: shown, aligned, autofixed: fixes.size,
-    keywords: fits ? ref!.keywords : [], zooms: fits ? ref!.zooms : [], headlines: fits ? ref!.headlines : [], shots: fits ? ref!.shots ?? [] : [], polished: !!fits,
+    keywords: fits ? ref!.keywords : [], zooms: fits ? ref!.zooms : [], headlines: heads, shots: fits ? ref!.shots ?? [] : [],
+    // with a choice the client made, "polished" waits for its headlines too (the Studio then asks with polish)
+    polished: !!fits && (!sig || !!variant || !!b?.polish),
     faces: fx ? { w: fx.w, h: fx.h, faces: fx.faces } : null, faced: !!fx,
   });
 }

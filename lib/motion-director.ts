@@ -46,7 +46,8 @@ export type FactPlan = { at: Cue; to?: Cue; text: string; source: string };
 export type EditPlanV2 = {
   /** Product / brand name (finds the brand's own website for B-roll). */
   brand?: string;
-  hook: { text: string; sub?: string } | null;
+  /** `to`: when the hook title leaves (seconds) — CLIPPER's 5 / 7 s choice; unset = the renderer's default (≈ 2.4 s) */
+  hook: { text: string; sub?: string; to?: number } | null;
   accent: string;
   mood: "chill" | "upbeat" | "hype";
   captions: { on: boolean; style: "pop" | "karaoke" | "box" | "tiktok"; pos: "low" | "mid"; maxWords: number };

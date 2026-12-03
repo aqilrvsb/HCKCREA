@@ -215,6 +215,11 @@ export type EditInput = {
     broll_fix?: { i: number; url?: string; video?: boolean; lead?: string; big?: string; box?: string }[];
     /** what the clip's overlays must serve: the video's title + summary + why this clip (lib/clipper clipContext) */
     topic?: string;
+    /** how long the hook title stays: 5 / 7 s (unset = the renderer's default ≈ 2.4 s) */
+    hook_sec?: number;
+    /** the client's overlay choice (Studio): every headline in one layout and / or written with their instructions;
+     *  `ready` = polish_ref.headlines already are those (the Studio preview made them) */
+    overlay?: { style: "ai" | "over" | "split" | "pip"; note: string; ready: boolean };
   };
 };
 

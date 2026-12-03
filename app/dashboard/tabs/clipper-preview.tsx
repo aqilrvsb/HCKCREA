@@ -3,8 +3,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, Loader2, Pause, Play, RotateCcw, Upload, Volume2, VolumeX } from "lucide-react";
 import {
-  captionFixMap, clipFlash, clipKey, clipSeed, faceTrack, fixedText, polishOnTimeline, previewFaces, previewProps, previewTimeline,
-  type PWord, type PolishHeadline, type PolishKeyword, type PolishShot, type PolishZoom, type SrcFaces,
+  captionFixMap, clipFlash, clipKey, clipSeed, faceTrack, fixedText, hookTo, overlaySig, polishOnTimeline, previewFaces, previewProps, previewTimeline,
+  type OverlayStyle, type PWord, type PolishHeadline, type PolishKeyword, type PolishShot, type PolishZoom, type SrcFaces,
 } from "@/lib/clipper-preview";
 import { uploadOwn } from "@/lib/upload-own";
 
@@ -18,13 +18,22 @@ export type CapFix = { key: string; words: string[]; fix: Record<number, string>
  *  B-roll, made for this clip (key = start-end) */
 /** `ai`: the url is an AI re-pick ("🔄 Cari gambar lain") for this search, not the client's upload */
 export type OverlayItem = { url?: string; video?: boolean; lead?: string; big?: string; box?: string; ai?: string };
-export type BrollFix = { key: string; items: Record<number, OverlayItem> };
+/** `v`: the overlay choice the items were made on (lib/clipper-preview overlaySig; "" / unset = the AI's own mix) —
+ *  another choice has other headlines, so the items apply only under their own */
+export type BrollFix = { key: string; items: Record<number, OverlayItem>; v?: string };
+/** The client's overlay items for this clip under the current overlay choice, else null. */
+export const brollFixFor = (bf: BrollFix | null | undefined, key: string, sig: string) =>
+  (bf && bf.key === key && (bf.v ?? "") === sig ? bf.items : null);
 type PClip = { start: number; end: number; title: string; hook: string; flash?: { start: number; end: number } | null; capFix?: CapFix | null; brollFix?: BrollFix | null };
 export type PreviewSettings = {
   frame: "face" | "fit" | "center" | "split"; captions: boolean; captionLook?: string; captionPos: "low" | "mid";
   hookOn: boolean; jumpcut: boolean; coldOpen: boolean; polish: boolean; wmText: string; wmImage: string;
   /** the closing CTA: the yellow basket, the LIVE, or none */
   cta: "none" | "bag" | "live";
+  /** how long the hook title stays (3 = the default) */
+  hookSec: 3 | 5 | 7;
+  /** "Gaya overlay" + "Arahan overlay" (the headlines are made again for them) */
+  overlayStyle: OverlayStyle; overlayNote: string;
 };
 type Data = {
   key: string; words: PWord[]; aligned: boolean; keywords: PolishKeyword[]; zooms: PolishZoom[]; polished: boolean;
@@ -54,7 +63,10 @@ export default function ClipPreview({ jobId, mediaUrl, clips, auto, autoPicked, 
   useEffect(() => { if (typeof focus === "number") setPick(focus); }, [focus]);
   const idx = Math.min(clips.length - 1, Math.max(0, pick ?? auto));
   const clip = clips[idx];
-  const key = clip ? `${jobId}|${clipKey(clip.start, clip.end)}` : "";
+  // the client's overlay choice: its own headlines (made once per clip and choice)
+  const osig = overlaySig(settings.overlayStyle, settings.overlayNote);
+  const overlay = { style: settings.overlayStyle, note: settings.overlayNote, hook_sec: settings.hookSec };
+  const key = clip ? `${jobId}|${clipKey(clip.start, clip.end)}|${osig}` : "";
 
   // the clip's words (fast), then its keyword polish (one AI call, kept for the render)
   const [data, setData] = useState<Data | null>(null);
@@ -69,7 +81,7 @@ export default function ClipPreview({ jobId, mediaUrl, clips, auto, autoPicked, 
       try {
         const r = await fetch("/api/clipper/preview", {
           method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ job_id: jobId, start: clip.start, end: clip.end, title: clip.title, polish: false }),
+          body: JSON.stringify({ job_id: jobId, start: clip.start, end: clip.end, title: clip.title, polish: false, overlay }),
         });
         const d = await r.json();
         if (off) return;
@@ -96,7 +108,7 @@ export default function ClipPreview({ jobId, mediaUrl, clips, auto, autoPicked, 
       try {
         const r = await fetch("/api/clipper/preview", {
           method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ job_id: jobId, start: clip.start, end: clip.end, title: clip.title, polish: wantPolish, faces: wantFaces }),
+          body: JSON.stringify({ job_id: jobId, start: clip.start, end: clip.end, title: clip.title, polish: wantPolish, faces: wantFaces, overlay }),
         });
         const d = await r.json();
         if (r.ok && d?.ok) {
@@ -128,7 +140,7 @@ export default function ClipPreview({ jobId, mediaUrl, clips, auto, autoPicked, 
     const cf = clip.capFix && clip.capFix.key === clipKey(clip.start, clip.end) && clip.capFix.words.length === data.words.length ? clip.capFix.fix : null;
     if (cf) tl.words = tl.words.map((w) => (w.si in cf ? { ...w, w: cf[w.si] } : w)).filter((w) => w.w.trim());
     // the client's own overlay: corrected words and / or their B-roll in place of the AI's
-    const bf = clip.brollFix && clip.brollFix.key === clipKey(clip.start, clip.end) ? clip.brollFix.items : null;
+    const bf = brollFixFor(clip.brollFix, clipKey(clip.start, clip.end), osig);
     const heads = bf ? data.headlines.map((h, i) => {
       const o = bf[i];
       if (!o) return h;
@@ -140,7 +152,7 @@ export default function ClipPreview({ jobId, mediaUrl, clips, auto, autoPicked, 
     }) : data.headlines;
     const pol = polishOnTimeline(tl, data.keywords, data.zooms, heads, data.shots);
     const props = previewProps({
-      video: "clip://preview", tl, seed: clipSeed(jobId, clip.start, clip.end), hook: settings.hookOn ? clip.hook : null,
+      video: "clip://preview", tl, seed: clipSeed(jobId, clip.start, clip.end), hook: settings.hookOn ? clip.hook : null, hookTo: hookTo(settings.hookSec),
       captions: settings.captions, captionLook: settings.captionLook, captionPos: settings.captionPos, polish: settings.polish,
       keywords: pol.keywords, zooms: pol.zooms, faces: previewFaces(data.faces, tl, settings.frame), headlines: pol.headlines, shots: pol.shots,
       cta: settings.cta === "none" ? null : settings.cta,
@@ -373,11 +385,14 @@ function Thumb({ url, video }: { url?: string; video?: boolean }) {
     : <img className={`${box} object-cover`} src={url} alt="" />;
 }
 
-export function ClipBrollEditor({ jobId, clip, onChange, onClose, theme }: {
+export function ClipBrollEditor({ jobId, clip, onChange, onClose, theme, overlay }: {
   jobId: string; clip: PClip; onChange: (bf: BrollFix | null) => void; onClose: () => void;
   theme: { primary: string; gradient: string; faint: string; soft: string };
+  /** the Studio's overlay choice: the rows are the headlines made for it */
+  overlay: { style: OverlayStyle; note: string; hook_sec: number };
 }) {
   const key = clipKey(clip.start, clip.end);
+  const osig = overlaySig(overlay.style, overlay.note);
   const [heads, setHeads] = useState<PolishHeadline[] | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [pct, setPct] = useState<Record<number, number>>({});
@@ -391,7 +406,7 @@ export function ClipBrollEditor({ jobId, clip, onChange, onClose, theme }: {
         try {
           const r = await fetch("/api/clipper/preview", {
             method: "POST", headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ job_id: jobId, start: clip.start, end: clip.end, title: clip.title, polish: true, faces: false }),
+            body: JSON.stringify({ job_id: jobId, start: clip.start, end: clip.end, title: clip.title, polish: true, faces: false, overlay }),
           });
           const d = await r.json();
           if (off) return;
@@ -406,12 +421,12 @@ export function ClipBrollEditor({ jobId, clip, onChange, onClose, theme }: {
     })();
     return () => { off = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [jobId, key]);
-  const fix = clip.brollFix && clip.brollFix.key === key ? clip.brollFix.items : {};
+  }, [jobId, key, osig]);
+  const fix = brollFixFor(clip.brollFix, key, osig) ?? {};
   const setItem = (i: number, v: OverlayItem | null) => {
     const items = { ...fix };
     if (v && Object.keys(v).length) items[i] = v; else delete items[i];
-    onChange(Object.keys(items).length ? { key, items } : null);
+    onChange(Object.keys(items).length ? { key, items, ...(osig ? { v: osig } : {}) } : null);
   };
   const patch = (i: number, p: OverlayItem) => {
     const cur: OverlayItem = { ...(fix[i] ?? {}), ...p };

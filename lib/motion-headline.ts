@@ -230,13 +230,15 @@ function beatText(say: string): { lead: string; big: string; box: string } | nul
 
 export function cleanHeadlines(raw: unknown, words: { w: string; t: number }[], duration: number, fallback: string, extra = "",
   /** the closing director's selling beats: a slot the AI left empty takes the nearest one's line + picture search */
-  beats: HeadBeat[] = []): HeadlinePlan[] {
+  beats: HeadBeat[] = [],
+  /** CLIPPER "Gaya overlay": every headline in this one layout (the set's count and spread stay) */
+  force?: HeadKind): HeadlinePlan[] {
   const n = words.length;
   const said = spokenNumbers(words, extra);
   const units = unitsSaid(words, extra);
   const got: HeadlinePlan[] = [];
   for (const h of Array.isArray(raw) ? raw.slice(0, 6) : []) {
-    const kind: HeadKind | null = h?.kind === "split" || h?.kind === "pip" || h?.kind === "over" ? h.kind : null;
+    const kind: HeadKind | null = h?.kind === "split" || h?.kind === "pip" || h?.kind === "over" ? force ?? h.kind : null;
     const big = clean(h?.big, 18).toUpperCase();
     if (!kind || !big) continue;
     const at = cueOk(h?.at, n, duration);
@@ -266,10 +268,11 @@ export function cleanHeadlines(raw: unknown, words: { w: string; t: number }[], 
   }
   if (duration < 4 || !n) return got.slice(0, 1);
   // the set this length of video gets, and where a missing one goes (fraction of the runtime)
-  const want: [HeadKind, number][] = duration < 7 ? [["over", 0.35]]
+  const set: [HeadKind, number][] = duration < 7 ? [["over", 0.35]]
     : duration < 20 ? [["over", 0.24], ["split", 0.62]]
     : duration < 45 ? [["over", 0.18], ["split", 0.45], ["pip", 0.72]]
     : [["over", 0.14], ["split", 0.36], ["pip", 0.58], ["split", 0.8]];
+  const want = set.map(([k, f]): [HeadKind, number] => [force ?? k, f]);
   const out: HeadlinePlan[] = [];
   const usedBeats = new Set<HeadBeat>();
   const taken = (t: number) => [...got, ...out].some((h) => {

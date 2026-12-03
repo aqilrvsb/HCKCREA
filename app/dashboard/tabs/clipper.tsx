@@ -12,8 +12,8 @@
 //      one or as a ZIP. "➕ Cari lagi klip" asks the director for more clips from other moments of the same video.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Check, ChevronDown, Copy, Download, Flame, Link2, Loader2, Play, Plus, Radio, ScissorsLineDashed, Search, Square, Trash2, Upload, X } from "lucide-react";
-import ClipPreview, { ClipBrollEditor, ClipCaptionEditor, type BrollFix, type CapFix } from "./clipper-preview";
-import { clipKey } from "@/lib/clipper-preview";
+import ClipPreview, { ClipBrollEditor, ClipCaptionEditor, brollFixFor, type BrollFix, type CapFix } from "./clipper-preview";
+import { clipKey, overlayNoteOf, overlaySig, type OverlayStyle } from "@/lib/clipper-preview";
 import { LOCK_CAPTION_LOOKS } from "@/lib/motion-manual";
 import { uploadImage } from "@/lib/upload-image";
 import { withRetry } from "./motion-photo-picker";
@@ -181,6 +181,11 @@ export default function ClipperTab({ projectId }: { projectId?: string }) {
   const [captionLook, setCaptionLook] = useState<string | undefined>();
   const [captionPos, setCaptionPos] = useState<"low" | "mid">("low");
   const [hookOn, setHookOn] = useState(true);
+  // client request 2026-12-03: a longer hook, one overlay layout for every headline, and their own overlay instructions
+  const [hookSec, setHookSec] = useState<3 | 5 | 7>(3);
+  const [overlayStyle, setOverlayStyle] = useState<OverlayStyle>("ai");
+  const [overlayNote, setOverlayNote] = useState(""); // applied (the preview + render use it)
+  const [noteDraft, setNoteDraft] = useState(""); // being typed
   const [music, setMusic] = useState(false);
   const [sfx, setSfx] = useState(true);
   const [jumpcut, setJumpcut] = useState(true);
@@ -216,6 +221,9 @@ export default function ClipperTab({ projectId }: { projectId?: string }) {
         if (typeof p.captionLook === "string") setCaptionLook(p.captionLook);
         if (p.captionPos === "mid" || p.captionPos === "low") setCaptionPos(p.captionPos);
         if (typeof p.hookOn === "boolean") setHookOn(p.hookOn);
+        if (p.hookSec === 5 || p.hookSec === 7) setHookSec(p.hookSec);
+        if (["over", "split", "pip"].includes(p.overlayStyle)) setOverlayStyle(p.overlayStyle);
+        if (typeof p.overlayNote === "string") { setOverlayNote(overlayNoteOf(p.overlayNote)); setNoteDraft(overlayNoteOf(p.overlayNote)); }
         if (typeof p.music === "boolean") setMusic(p.music);
         if (typeof p.sfx === "boolean") setSfx(p.sfx);
         if (typeof p.jumpcut === "boolean") setJumpcut(p.jumpcut);
@@ -231,8 +239,10 @@ export default function ClipperTab({ projectId }: { projectId?: string }) {
     fetch("/api/motion/rate").then((r) => r.json()).then((d) => setRate(Number(d?.rate) || null)).catch(() => undefined);
   }, []);
   useEffect(() => {
-    try { localStorage.setItem(PREFS_KEY, JSON.stringify({ frame, captions, captionLook, captionPos, hookOn, music, sfx, jumpcut, coldOpen, polish, wmText, wmImage, duration, styleMode, styleId })); } catch { /* private mode */ }
-  }, [frame, captions, captionLook, captionPos, hookOn, music, sfx, jumpcut, coldOpen, polish, wmText, wmImage, duration, styleMode, styleId]);
+    try { localStorage.setItem(PREFS_KEY, JSON.stringify({ frame, captions, captionLook, captionPos, hookOn, hookSec, overlayStyle, overlayNote, music, sfx, jumpcut, coldOpen, polish, wmText, wmImage, duration, styleMode, styleId })); } catch { /* private mode */ }
+  }, [frame, captions, captionLook, captionPos, hookOn, hookSec, overlayStyle, overlayNote, music, sfx, jumpcut, coldOpen, polish, wmText, wmImage, duration, styleMode, styleId]);
+  const osig = overlaySig(overlayStyle, overlayNote);
+  const overlay = { style: overlayStyle, note: overlayNote, hook_sec: hookSec };
 
   // ── the analyses list (polled while something runs) ──
   const load = useCallback(async () => {
@@ -462,12 +472,15 @@ export default function ClipperTab({ projectId }: { projectId?: string }) {
             // the caption corrections, when made on this very clip (not before a start / end nudge)
             ...(c.capFix && c.capFix.key === clipKey(c.start, c.end)
               ? { caption_fix: { words: c.capFix.words, fix: Object.entries(c.capFix.fix).map(([k, v]) => [Number(k), v]) } } : {}),
-            // the client's own B-roll, when chosen for this very clip
-            ...(c.brollFix && c.brollFix.key === clipKey(c.start, c.end)
-              ? { broll_fix: Object.entries(c.brollFix.items).map(([k, v]) => ({ i: Number(k), ...v })) } : {}),
+            // the client's own B-roll, when chosen for this very clip (under the overlay choice it was made on)
+            ...((): { broll_fix?: object[] } => {
+              const items = brollFixFor(c.brollFix, clipKey(c.start, c.end), osig);
+              return items ? { broll_fix: Object.entries(items).map(([k, v]) => ({ i: Number(k), ...v })) } : {};
+            })(),
           })),
           settings: { mode, style_mode: styleMode, ...(styleMode === "one" ? { style_id: styleId } : {}),
-            frame, captions, captionLook, captionPos, hook: hookOn, music, sfx, jumpcut, coldOpen, polish, cta, auto_editor: autoEditor, watermark: { text: wmText.trim() || undefined, image: wmImage || undefined } },
+            frame, captions, captionLook, captionPos, hook: hookOn, hook_sec: hookSec, overlay_style: overlayStyle, overlay_note: overlayNote,
+            music, sfx, jumpcut, coldOpen, polish, cta, auto_editor: autoEditor, watermark: { text: wmText.trim() || undefined, image: wmImage || undefined } },
         }),
       });
       const d = await r.json();
@@ -832,7 +845,7 @@ export default function ClipperTab({ projectId }: { projectId?: string }) {
                     <div className="lg:order-2 lg:sticky lg:top-4">
                       <ClipPreview jobId={job.id} mediaUrl={job.analysis?.media_url} clips={clips} auto={pickSet.size ? Math.min(...pickSet) : 0} autoPicked={pickSet.size > 0}
                         focus={(() => { const o = brollOpen?.startsWith(`${job.id}:`) ? brollOpen : capOpen?.startsWith(`${job.id}:`) ? capOpen : null; return o ? Number(o.split(":")[1]) : null; })()}
-                        settings={{ frame, captions, captionLook, captionPos, hookOn, jumpcut, coldOpen, polish, wmText, wmImage, cta }} theme={THEME} />
+                        settings={{ frame, captions, captionLook, captionPos, hookOn, jumpcut, coldOpen, polish, wmText, wmImage, cta, hookSec, overlayStyle, overlayNote }} theme={THEME} />
                     </div>
                     <div className="lg:order-1 space-y-4 min-w-0">
                       <div>
@@ -880,10 +893,18 @@ export default function ClipperTab({ projectId }: { projectId?: string }) {
                           </div>
                         </div>
                         <div>
-                          <label className={label}>Hook di 3 saat pertama</label>
+                          <label className={label}>Hook di awal klip</label>
                           <div className="flex flex-wrap gap-1.5">
                             <Chip active={hookOn} onClick={() => setHookOn(true)}>Ada</Chip>
                             <Chip active={!hookOn} onClick={() => setHookOn(false)}>Tiada</Chip>
+                            {hookOn && (
+                              <>
+                                <span className="w-px self-stretch mx-1" style={{ background: "var(--color-border)" }} />
+                                {([3, 5, 7] as const).map((n) => (
+                                  <Chip key={n} active={hookSec === n} onClick={() => setHookSec(n)} title={`Tajuk hook kekal di skrin ${n} saat pertama`}>{n} saat</Chip>
+                                ))}
+                              </>
+                            )}
                           </div>
                         </div>
                         <div>
@@ -913,6 +934,39 @@ export default function ClipperTab({ projectId }: { projectId?: string }) {
                         </div>
                       </div>
     
+                      <div>
+                        <label className={label}>Gaya overlay (headline + B-roll)</label>
+                        <div className="flex flex-wrap gap-1.5">
+                          <Chip active={overlayStyle === "ai"} onClick={() => setOverlayStyle("ai")} title="AI campur: headline atas orang, separuh skrin & full frame">✨ AI pilih (campur)</Chip>
+                          <Chip active={overlayStyle === "split"} onClick={() => setOverlayStyle("split")} title="B-roll di separuh skrin, orang di separuh lagi">◧ Separuh skrin</Chip>
+                          <Chip active={overlayStyle === "pip"} onClick={() => setOverlayStyle("pip")} title="B-roll penuh skrin, orang dalam kotak kecil bawah kanan">⛶ Full frame</Chip>
+                          <Chip active={overlayStyle === "over"} onClick={() => setOverlayStyle("over")} title="Tulisan headline atas orang, tanpa B-roll">🅰️ Atas muka sahaja</Chip>
+                        </div>
+                        <label className={`${label} mt-3`}>Arahan overlay (pilihan)</label>
+                        <div className="flex flex-col sm:flex-row gap-1.5">
+                          <textarea value={noteDraft} maxLength={300} rows={2} onChange={(e) => setNoteDraft(e.target.value)}
+                            placeholder="Contoh: fokus pada harga & promosi, tulisan bahasa santai, B-roll tunjuk makanan sihat"
+                            aria-label="Arahan overlay"
+                            className="flex-1 rounded-lg px-2.5 py-1.5 text-[12px] outline-none resize-y"
+                            style={{ background: "var(--color-surface, var(--color-bg))", border: "1px solid var(--color-border)", color: "var(--color-text-primary)" }} />
+                          <div className="flex sm:flex-col gap-1.5">
+                            <button type="button" onClick={() => setOverlayNote(overlayNoteOf(noteDraft))} disabled={overlayNoteOf(noteDraft) === overlayNote}
+                              className="px-3 py-1.5 rounded-lg text-[11px] font-extrabold text-white disabled:opacity-50" style={{ background: THEME.gradient }}>
+                              ✨ Guna arahan
+                            </button>
+                            {overlayNote && (
+                              <button type="button" onClick={() => { setOverlayNote(""); setNoteDraft(""); }}
+                                className="px-3 py-1.5 rounded-lg text-[11px] font-bold" style={{ border: "1px solid var(--color-border)" }}>
+                                Buang arahan
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                        <p className="text-[10px] leading-snug text-[var(--color-text-muted)] mt-1">
+                          {overlayNote ? "✓ Arahan aktif — AI tulis semula headline & cari B-roll ikut arahan ini (pratonton ambil ~30–60 saat)." : "Taip apa anda nak pada overlay, tekan ✨ Guna arahan — AI tulis semula headline & B-roll setiap klip ikut arahan anda."}
+                        </p>
+                      </div>
+
                       <div>
                         <label className={label}>Caption</label>
                         <div className="flex flex-wrap gap-1.5">
@@ -1047,7 +1101,7 @@ export default function ClipperTab({ projectId }: { projectId?: string }) {
                               <Chip active={isPrev} onClick={() => setPreview(isPrev ? null : { job: job.id, i })}><Play className="w-3.5 h-3.5" />{isPrev ? "Tutup" : "Tonton"}</Chip>
                               <Chip active={brollOpen === `${job.id}:${i}`} onClick={() => setBrollOpen(brollOpen === `${job.id}:${i}` ? null : `${job.id}:${i}`)}
                                 title="Betulkan teks headline overlay & tukar B-roll dengan gambar / video anda sendiri">
-                                🎬 Overlay{c.brollFix && c.brollFix.key === clipKey(c.start, c.end) ? ` · ${Object.keys(c.brollFix.items).length}` : ""}
+                                🎬 Overlay{((items) => (items ? ` · ${Object.keys(items).length}` : ""))(brollFixFor(c.brollFix, clipKey(c.start, c.end), osig))}
                               </Chip>
                               <Chip active={capOpen === `${job.id}:${i}`} onClick={() => setCapOpen(capOpen === `${job.id}:${i}` ? null : `${job.id}:${i}`)}
                                 title="Tengok & betulkan caption (subtitle) klip ini sebelum jana">
@@ -1062,7 +1116,7 @@ export default function ClipperTab({ projectId }: { projectId?: string }) {
                             </span>
                           </div>
                           {brollOpen === `${job.id}:${i}` && (
-                            <ClipBrollEditor jobId={job.id} clip={c} theme={THEME} onClose={() => setBrollOpen(null)}
+                            <ClipBrollEditor jobId={job.id} clip={c} theme={THEME} overlay={overlay} onClose={() => setBrollOpen(null)}
                               onChange={(bf) => editClip(i, { brollFix: bf })} />
                           )}
                           {capOpen === `${job.id}:${i}` && (

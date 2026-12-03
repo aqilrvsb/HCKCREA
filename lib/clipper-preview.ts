@@ -16,9 +16,45 @@ export type PolishHeadline = {
 };
 /** the polish made for a preview, kept on the analysis row and reused by the render; `fixes` = the AI's caption
  *  corrections of these words (index → word), shown in the preview and applied by the render the same way */
-export type PolishRef = { words: string[]; keywords: PolishKeyword[]; zooms: PolishZoom[]; headlines?: PolishHeadline[]; fixes?: [number, string][]; shots?: PolishShot[] };
+export type PolishRef = { words: string[]; keywords: PolishKeyword[]; zooms: PolishZoom[]; headlines?: PolishHeadline[]; fixes?: [number, string][]; shots?: PolishShot[];
+  /** the headlines in the client's overlay choices (lib/clipper-overlay overlaySig "style|note" → its headlines) */
+  variants?: Record<string, { headlines: PolishHeadline[]; at: number }> };
 /** a full-frame picture of an ingredient the speaker names (pinned: it always shows, on that word) */
 export type PolishShot = { at: string; to?: string; label: string; query?: string; candidates: string[] };
+
+// ── the client's overlay choices (Studio, client request 2026-12-03) — lib/clipper-overlay writes the headlines ──
+/** "Gaya overlay": every headline in one layout, or "ai" (the usual mix) */
+export type OverlayStyle = "ai" | "over" | "split" | "pip";
+/** how long the hook title stays (seconds) */
+export const HOOK_SECS = [3, 5, 7] as const;
+export type HookSec = (typeof HOOK_SECS)[number];
+export const overlayStyleOf = (v: unknown): OverlayStyle => (v === "over" || v === "split" || v === "pip" ? v : "ai");
+/** "Arahan overlay": the client's own instructions for the headlines (≤ 300 characters) */
+export const overlayNoteOf = (v: unknown): string =>
+  (typeof v === "string" ? v : "").replace(/[<>{}]/g, "").replace(/\s+/g, " ").trim().slice(0, 300);
+export const hookSecOf = (v: unknown): HookSec => (Number(v) === 5 ? 5 : Number(v) === 7 ? 7 : 3);
+/** The hook's end (seconds) for the renderer — undefined keeps its default (≈ 2.4 s: the "3 saat" choice). */
+export const hookTo = (sec: number | undefined): number | undefined => (sec === 5 || sec === 7 ? sec : undefined);
+/** The key a headline variant is kept under ("" = the AI's own mix: no variant). */
+export const overlaySig = (style: OverlayStyle, note: string) => (style === "ai" && !note ? "" : `${style}|${note}`);
+
+/** Every headline in the chosen layout. A panel (split ↔ pip) keeps its picture; an "over" made into a panel has none
+ *  yet (lib/clipper-overlay finds it — candidates undefined); a panel made into an "over" drops its picture. */
+export function styleHeadlines<T extends { kind: "over" | "split" | "pip"; query?: string; media?: "video" | "photo"; candidates?: string[] }>(heads: T[], style: OverlayStyle): T[] {
+  if (style === "ai") return heads;
+  return heads.map((h) => {
+    if (h.kind === style) return h;
+    if (style === "over") {
+      const rest: Record<string, unknown> = { ...h, kind: "over" };
+      for (const k of ["query", "media", "candidates", "about", "credit"]) delete rest[k];
+      return rest as unknown as T;
+    }
+    if (h.kind !== "over") return { ...h, kind: style };
+    const rest: Record<string, unknown> = { ...h, kind: style, query: "", media: "video" };
+    delete rest.candidates;
+    return rest as unknown as T;
+  });
+}
 
 const r3 = (n: number) => Math.round(n * 1000) / 1000;
 
@@ -425,7 +461,9 @@ export function emojiLottie(keywords: PolishKeyword[]): Record<string, string> {
 
 /** The composition's props — what modal_motion.py _edit_finish gives MotionEditPro for a "Klip + caption" clip. */
 export function previewProps(o: {
-  video: string; tl: Timeline; seed: number; hook?: string | null; captions: boolean; captionLook?: string | null;
+  video: string; tl: Timeline; seed: number; hook?: string | null;
+  /** the hook's end (seconds) — the client's 5 / 7 s choice; unset = the renderer's default */
+  hookTo?: number; captions: boolean; captionLook?: string | null;
   captionPos: "low" | "mid"; polish: boolean; keywords: PolishKeyword[]; zooms: PolishZoom[];
   faces?: { t: number; x: number; y: number; w: number; h: number }[];
   /** the required headline layouts; the B-roll is their first found picture / clip (the render downloads the same) */
@@ -440,7 +478,7 @@ export function previewProps(o: {
   return {
     fps: 30, durationInFrames: Math.max(1, Math.floor(o.tl.dur * 30)), video: o.video, words,
     captions: { on: o.captions, style: o.captionLook === "tiktok" ? "tiktok" : "pop", pos: o.captionPos, maxWords: 3 },
-    accent: "#FFD93B", overlays: [], zooms: o.polish ? o.zooms : [], hook: o.hook ? { text: o.hook } : null,
+    accent: "#FFD93B", overlays: [], zooms: o.polish ? o.zooms : [], hook: o.hook ? { text: o.hook, ...(o.hookTo ? { to: o.hookTo } : {}) } : null,
     sfx: false, style: "gempak", faces: o.faces ?? [],
     broll: (o.shots ?? []).filter((s) => s.candidates?.[0]).map((s) => ({ at: s.at, ...(s.to ? { to: s.to } : {}), src: s.candidates[0], layout: "full" as const, label: s.label, must: true })),
     facts: [], keywords: o.polish ? o.keywords : [],

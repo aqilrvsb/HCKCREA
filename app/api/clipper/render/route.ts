@@ -6,7 +6,9 @@ import { priceFor, refundReserved, reserveCredit } from "@/lib/deduct";
 import { costFor, motionStart, newPlanToken, round2, siteUrl, type EditInput } from "@/lib/motion";
 import { LOCK_CAPTION_LOOKS, type LockCaptionLook, type MotionLocks } from "@/lib/motion-manual";
 import { CLIPPER_JOB_TAB, CLIPPER_TAB, MAX_RENDER_CLIPS, clipContext, clipperYoutubeAuth, type ClipperAnalysis } from "@/lib/clipper";
-import { clipFlash, clipKey, clipSeed, previewWords, type PolishRef, type TLine } from "@/lib/clipper-preview";
+import {
+  clipFlash, clipKey, clipSeed, hookSecOf, hookTo, overlayNoteOf, overlaySig, overlayStyleOf, previewWords, type PolishRef, type TLine,
+} from "@/lib/clipper-preview";
 import { HEADLINE_VERSION } from "@/lib/motion-headline";
 import { vgcStyle, vgcVault } from "@/lib/vgc-styles";
 
@@ -85,6 +87,11 @@ export async function POST(req: Request) {
   const captionLook = LOCK_CAPTION_LOOKS.some((c) => c.id === s.captionLook) ? String(s.captionLook) : undefined;
   const captionPos = s.captionPos === "mid" ? "mid" : "low";
   const hookOn = s.hook !== false;
+  // the client's hook length and overlay choice (Studio, 2026-12-03)
+  const hookSec = hookTo(hookSecOf(s.hook_sec));
+  const overlayStyle = overlayStyleOf(s.overlay_style);
+  const overlayNote = overlayNoteOf(s.overlay_note);
+  const osig = overlaySig(overlayStyle, overlayNote);
   const music = s.music === true;
   const sfx = s.sfx !== false;
   const jumpcut = s.jumpcut !== false; // long pauses inside the clip shortened
@@ -178,6 +185,9 @@ export async function POST(req: Request) {
     };
     // (the headlines in it are required, so the cache is handed over even when the keyword polish is off)
     const ref = previews[clipKey(c.start, c.end)];
+    const fresh = (ref as { hv?: number } | undefined)?.hv === HEADLINE_VERSION;
+    // the client's overlay choice: the headlines the Studio preview made for it, else the plan makes them
+    const variant = osig && fresh ? ref?.variants?.[osig] : undefined;
     const input: EditInput = {
       videoUrl: src.type === "youtube" ? src.url : String(a.media_url || src.url),
       durationSec: len,
@@ -199,6 +209,13 @@ export async function POST(req: Request) {
       guard: false,
       auto: true,
       ...(Object.keys(locks).length ? { locks } : {}),
+      // a styled clip: the director hears the client's overlay instructions and the hook length
+      ...(style && (overlayNote || (hookOn && hookSec)) ? {
+        instructions: [
+          overlayNote ? `Arahan overlay (the headline overlays and their B-roll): ${overlayNote}` : "",
+          hookOn && hookSec ? `The hook title stays on screen for the first ${hookSec} s — no sticker, scene or headline before then.` : "",
+        ].filter(Boolean).join("\n"),
+      } : {}),
       engine: "laju",
       ...(ctaKind ? { ctaKind } : {}),
       ...(autoEditor ? { autoEditor: true } : {}),
@@ -207,13 +224,16 @@ export async function POST(req: Request) {
         ...(c.captionFix ? { caption_fix: c.captionFix } : {}),
         ...(c.brollFix.length ? { broll_fix: c.brollFix } : {}),
         ...(clipContext(a, c.start, c.end) ? { topic: clipContext(a, c.start, c.end) } : {}),
+        ...(hookOn && hookSec ? { hook_sec: hookSec } : {}),
+        ...(osig ? { overlay: { style: overlayStyle, note: overlayNote, ready: !!variant?.headlines?.length } } : {}),
         ...(ref?.words?.length ? { polish_ref: { words: ref.words, keywords: ref.keywords ?? [], zooms: ref.zooms ?? [],
-          ...(Array.isArray(ref.headlines) && (ref as { hv?: number }).hv === HEADLINE_VERSION ? { headlines: ref.headlines } : {}),
+          ...(variant?.headlines?.length ? { headlines: variant.headlines }
+            : Array.isArray(ref.headlines) && fresh ? { headlines: ref.headlines } : {}),
           // the caption corrections the preview showed: the render applies the same ones
           // (an empty list too: the preview's corrector found nothing to change, so the render changes nothing there)
-          ...(Array.isArray(ref.fixes) && (ref as { hv?: number }).hv === HEADLINE_VERSION ? { fixes: ref.fixes.slice(0, 400) } : {}),
+          ...(Array.isArray(ref.fixes) && fresh ? { fixes: ref.fixes.slice(0, 400) } : {}),
           // the ingredient pictures the preview showed (pinned)
-          ...(Array.isArray(ref.shots) && (ref as { hv?: number }).hv === HEADLINE_VERSION ? { shots: ref.shots.slice(0, 6) } : {}) } } : {}) },
+          ...(Array.isArray(ref.shots) && fresh ? { shots: ref.shots.slice(0, 6) } : {}) } } : {}) },
     };
     const { data: row, error } = await admin.from("history").insert({
       user_id: user.id,
@@ -230,6 +250,7 @@ export async function POST(req: Request) {
         feature: "motion-edit", model: "clipper", stage: "queued", rate, reserved: estimate, input, plan_token: planToken, aspectRatio: "9:16",
         renderer: "hyperframes",
         clipper: { job_id: job.id, start: c.start, end: c.end, title: c.title, hook: c.hook, mode, frame, source_title: a.title ?? null,
+          ...(osig ? { overlay: osig } : {}), ...(hookOn && hookSec ? { hook_sec: hookSec } : {}),
           ...(style ? { style: style.name, style_id: style.id } : {}) },
       },
     }).select("id").single();
