@@ -7,7 +7,7 @@ import { fixTranscript } from "@/lib/motion-captions";
 import { orChat, withDeadline } from "@/lib/openrouter";
 import { HOOK_SOUND_COUNT } from "@/lib/motion-hook-sounds";
 import { clipPolish } from "@/lib/clipper-polish";
-import { alignWords, clipPicks, coverOnWords, reusePolish, userCaptionFixes, type CoverShot } from "@/lib/clipper-preview";
+import { alignWords, clipPicks, coverOnWords, overlayMediaOf, reusePolish, userCaptionFixes, withOverlayMedia, type CoverShot } from "@/lib/clipper-preview";
 import { coverShots } from "@/lib/clipper-cover";
 import { applySpelling, enrichHeadlines, fixPlanText, spellPairs, type HeadlinePlan } from "@/lib/motion-headline";
 import { overlayHeadlines } from "@/lib/clipper-overlay";
@@ -84,6 +84,8 @@ async function clipCaptionPlan(input: EditInput, words: PlanWord[], duration: nu
   }
   // the client's own overlay (Studio "🎬 Overlay"): corrected words and / or their B-roll in place of the AI's
   const own = input.clip?.broll_fix ?? [];
+  // first the Studio's B-roll (every panel), then this clip's own per-panel choices on top
+  picked = withOverlayMedia(picked as HeadlinePlan[], overlayMediaOf(input.clip?.overlay_media), seed);
   const headlines = picked.map((h, i) => {
     const f = own.find((x) => x.i === i);
     if (!f) return h;
@@ -234,6 +236,9 @@ export async function POST(req: Request) {
           style: ov.style, note: "", hookSec: input.clip?.hook_sec, deadline: Math.min(t0 + PLAN_BUDGET_MS, Date.now() + 60_000),
         })).catch(() => heads);
       }
+      // the client's Studio B-roll in every panel
+      const media = overlayMediaOf(input.clip.overlay_media);
+      if (media.length && plan.headlines?.length) plan.headlines = withOverlayMedia(plan.headlines, media, Number(input.clip.seed) || 0);
     }
     const { data: cur } = await admin.from("history").select("metadata").eq("id", id).maybeSingle();
     await admin

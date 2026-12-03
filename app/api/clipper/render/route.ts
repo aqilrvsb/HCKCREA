@@ -7,7 +7,7 @@ import { costFor, motionStart, newPlanToken, round2, siteUrl, type EditInput } f
 import { LOCK_CAPTION_LOOKS, type LockCaptionLook, type MotionLocks } from "@/lib/motion-manual";
 import { CLIPPER_JOB_TAB, CLIPPER_TAB, MAX_RENDER_CLIPS, clipContext, clipSourceKey, clipperYoutubeAuth, type ClipperAnalysis } from "@/lib/clipper";
 import {
-  cleanParts, clipFlash, clipKey, hookPinBool, hookPinOf, clipSeed, coverSig, partsOverlap, stitchedWords, type ClipPart, hookSecOf, hookTo, overlayNoteOf, overlaySig, overlayStyleOf, ownClipsOf, previewWords, rollOf, visualModeOf,
+  cleanParts, clipFlash, clipKey, hookPinBool, hookPinOf, clipSeed, coverSig, partsOverlap, stitchedWords, type ClipPart, hookSecOf, hookTo, overlayMediaOf, overlayNoteOf, overlaySig, overlayStyleOf, ownClipsOf, previewWords, rollOf, visualModeOf,
   type CoverRef, type PolishRef, type TLine,
 } from "@/lib/clipper-preview";
 import { HEADLINE_VERSION } from "@/lib/motion-headline";
@@ -93,6 +93,8 @@ export async function POST(req: Request) {
   const overlayStyle = overlayStyleOf(s.overlay_style);
   const overlayNote = overlayNoteOf(s.overlay_note);
   const osig = overlaySig(overlayStyle, overlayNote);
+  // "B-roll sendiri" (Studio, under Gaya overlay): the client's pictures / videos in every clip's B-roll panels
+  const overlayMedia = overlayStyle === "over" ? [] : overlayMediaOf(s.overlay_media);
   // "🎙️ Suara sahaja" (Studio): other pictures over the voice — stock B-roll, or the client's own videos
   const visualMode = visualModeOf(s.visual?.mode);
   const ownClips = ownClipsOf(s.visual?.own);
@@ -256,6 +258,7 @@ export async function POST(req: Request) {
         ...(c.flash ? { flash: c.flash } : {}), polish, seed,
         ...(c.captionFix ? { caption_fix: c.captionFix } : {}),
         ...(c.brollFix.length ? { broll_fix: c.brollFix } : {}),
+        ...(overlayMedia.length ? { overlay_media: overlayMedia } : {}),
         ...(clipContext(a, c.start, c.end) ? { topic: clipContext(a, c.start, c.end) } : {}),
         ...(hookOn && hookSec ? { hook_sec: hookSec } : {}),
         ...(hookOn && typeof hookPin === "boolean" ? { hook_pin: hookPin } : {}),

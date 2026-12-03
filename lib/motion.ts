@@ -213,6 +213,8 @@ export type EditInput = {
     caption_fix?: CaptionFix;
     /** the client's own overlay for a headline layout (its index in the clip's headlines): words and / or B-roll */
     broll_fix?: { i: number; url?: string; video?: boolean; lead?: string; big?: string; box?: string }[];
+    /** the client's Studio B-roll ("Gaya overlay" → "B-roll sendiri"): fills every split / pip panel (lib/clipper-preview withOverlayMedia) */
+    overlay_media?: { url: string; video?: boolean }[];
     /** what the clip's overlays must serve: the video's title + summary + why this clip (lib/clipper clipContext) */
     topic?: string;
     /** how long the hook title stays: 5 / 7 s (unset = the renderer's default ≈ 2.4 s) */

@@ -53,6 +53,32 @@ export const ownClipsOf = (v: unknown): OwnClip[] => (Array.isArray(v) ? v : [])
   .filter((x) => /^https:\/\/[^\s"'<>]+$/.test(x.url) && x.url.length < 600)
   .slice(0, MAX_OWN_CLIPS);
 export const rollOf = (v: unknown) => Math.max(0, Math.min(999, Math.floor(Number(v) || 0)));
+/** "Gaya overlay" → "B-roll sendiri" (client request via the owner, 2026-12-03): pictures / videos the client uploads
+ *  once in the Studio, shown in the B-roll panel (split / pip) of every headline of every clip — each clip starts at
+ *  another one. A panel the clip's own overlay editor gave its own B-roll keeps it. Our storage only. */
+export type OverlayMedia = { url: string; video?: boolean };
+export const MAX_OVERLAY_MEDIA = 10;
+const OWN_STORAGE = /^https:\/\/peninglab-content\.s3\.[a-z0-9-]+\.backblazeb2\.com\/(clipper-uploads|motion-images|motion-uploads|motion-broll)\/[^\s?#"'<>]+$/;
+export const overlayMediaOf = (v: unknown): OverlayMedia[] => {
+  const seen = new Set<string>();
+  return (Array.isArray(v) ? v : [])
+    .map((x) => ({ url: String((x as OverlayMedia)?.url || "").slice(0, 600), video: (x as OverlayMedia)?.video === true }))
+    .filter((x) => OWN_STORAGE.test(x.url) && !seen.has(x.url) && !!seen.add(x.url))
+    .slice(0, MAX_OVERLAY_MEDIA)
+    .map((x) => (x.video ? x : { url: x.url }));
+};
+/** The clip's headlines with the client's Studio B-roll in their panels (an "over" headline has none): the k-th panel
+ *  takes media[(seed + k) % n] — the clip's seed, so the preview and the render pick the same. */
+export function withOverlayMedia<H extends { kind: string; media?: "video" | "photo"; candidates?: string[] }>(heads: H[], media: OverlayMedia[], seed: number): H[] {
+  if (!media.length) return heads;
+  const off = Math.abs(Math.floor(Number(seed) || 0)) % media.length;
+  let k = 0;
+  return heads.map((h) => {
+    if (h.kind === "over") return h;
+    const m = media[(off + k++) % media.length];
+    return { ...h, media: m.video ? "video" : "photo", candidates: [m.url], credit: undefined, query: undefined };
+  });
+}
 /** One shot of the cover: from its word ("wN" on the clip's words; the first shot always opens the clip) to the next
  *  shot. `from`: where an own video starts (seconds); `q`: the stock search it came from. */
 export type CoverShot = { at: string; src: string; video: boolean; from?: number; q?: string };

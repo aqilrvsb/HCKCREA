@@ -13,7 +13,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Check, ChevronDown, Copy, Download, Flame, Link2, Loader2, Play, Plus, Radio, ScissorsLineDashed, Search, Square, Trash2, Upload, X } from "lucide-react";
 import ClipPreview, { ClipBrollEditor, ClipCaptionEditor, brollFixFor, type BrollFix, type CapFix } from "./clipper-preview";
-import { MAX_OWN_CLIPS, type HookPinChoice, clipKey, clipLength, clipParts, isStitched, partsOverlap, ownClipsOf, overlayNoteOf, overlaySig, type ClipPart, type OverlayStyle, type OwnClip, type VisualMode } from "@/lib/clipper-preview";
+import { MAX_OVERLAY_MEDIA, MAX_OWN_CLIPS, overlayMediaOf, type HookPinChoice, type OverlayMedia, clipKey, clipLength, clipParts, isStitched, partsOverlap, ownClipsOf, overlayNoteOf, overlaySig, type ClipPart, type OverlayStyle, type OwnClip, type VisualMode } from "@/lib/clipper-preview";
 import { uploadOwn } from "@/lib/upload-own";
 import { LOCK_CAPTION_LOOKS } from "@/lib/motion-manual";
 import { uploadImage } from "@/lib/upload-image";
@@ -199,6 +199,9 @@ export default function ClipperTab({ projectId }: { projectId?: string }) {
   const [ownClips, setOwnClips] = useState<OwnClip[]>([]);
   const [roll, setRoll] = useState(0);
   const [ownBusy, setOwnBusy] = useState<number | null>(null); // upload %
+  // "B-roll sendiri" under Gaya overlay (client request 2026-12-03): uploaded once, in every clip's B-roll panels
+  const [overlayMedia, setOverlayMedia] = useState<OverlayMedia[]>([]);
+  const [mediaBusy, setMediaBusy] = useState<number | null>(null); // upload %
   const [music, setMusic] = useState(false);
   const [sfx, setSfx] = useState(true);
   const [jumpcut, setJumpcut] = useState(true);
@@ -240,6 +243,7 @@ export default function ClipperTab({ projectId }: { projectId?: string }) {
         if (typeof p.overlayNote === "string") { setOverlayNote(overlayNoteOf(p.overlayNote)); setNoteDraft(overlayNoteOf(p.overlayNote)); }
         if (p.visual === "broll" || p.visual === "own") setVisual(p.visual);
         if (Array.isArray(p.ownClips)) setOwnClips(ownClipsOf(p.ownClips));
+        if (Array.isArray(p.overlayMedia)) setOverlayMedia(overlayMediaOf(p.overlayMedia));
         if (typeof p.music === "boolean") setMusic(p.music);
         if (typeof p.sfx === "boolean") setSfx(p.sfx);
         if (typeof p.jumpcut === "boolean") setJumpcut(p.jumpcut);
@@ -255,10 +259,10 @@ export default function ClipperTab({ projectId }: { projectId?: string }) {
     fetch("/api/motion/rate").then((r) => r.json()).then((d) => setRate(Number(d?.rate) || null)).catch(() => undefined);
   }, []);
   useEffect(() => {
-    try { localStorage.setItem(PREFS_KEY, JSON.stringify({ frame, captions, captionLook, captionPos, hookOn, hookSec, hookPin, overlayStyle, overlayNote, visual, ownClips, music, sfx, jumpcut, coldOpen, polish, wmText, wmImage, duration, styleMode, styleId })); } catch { /* private mode */ }
-  }, [frame, captions, captionLook, captionPos, hookOn, hookSec, hookPin, overlayStyle, overlayNote, visual, ownClips, music, sfx, jumpcut, coldOpen, polish, wmText, wmImage, duration, styleMode, styleId]);
+    try { localStorage.setItem(PREFS_KEY, JSON.stringify({ frame, captions, captionLook, captionPos, hookOn, hookSec, hookPin, overlayStyle, overlayNote, overlayMedia, visual, ownClips, music, sfx, jumpcut, coldOpen, polish, wmText, wmImage, duration, styleMode, styleId })); } catch { /* private mode */ }
+  }, [frame, captions, captionLook, captionPos, hookOn, hookSec, hookPin, overlayStyle, overlayNote, overlayMedia, visual, ownClips, music, sfx, jumpcut, coldOpen, polish, wmText, wmImage, duration, styleMode, styleId]);
   const osig = overlaySig(overlayStyle, overlayNote);
-  const overlay = { style: overlayStyle, note: overlayNote, hook_sec: hookSec };
+  const overlay = { style: overlayStyle, note: overlayNote, hook_sec: hookSec, media: overlayStyle === "over" ? [] : overlayMedia };
 
   // ── the analyses list (polled while something runs) ──
   const load = useCallback(async () => {
@@ -523,6 +527,7 @@ export default function ClipperTab({ projectId }: { projectId?: string }) {
           })),
           settings: { mode, style_mode: styleMode, ...(styleMode === "one" ? { style_id: styleId } : {}),
             frame, captions, captionLook, captionPos, hook: hookOn, hook_sec: hookSec, hook_pin: hookPin, overlay_style: overlayStyle, overlay_note: overlayNote,
+            ...(overlayMedia.length && overlayStyle !== "over" ? { overlay_media: overlayMedia } : {}),
             ...(visual !== "speaker" ? { visual: { mode: visual, own: ownClips, roll } } : {}),
             music, sfx, jumpcut, coldOpen, polish, cta, auto_editor: autoEditor, watermark: { text: wmText.trim() || undefined, image: wmImage || undefined } },
         }),
@@ -604,6 +609,28 @@ export default function ClipperTab({ projectId }: { projectId?: string }) {
     } finally {
       setOwnBusy(null);
       if (got.length) { setOwnClips((cur) => ownClipsOf([...cur, ...got])); setVisual("own"); }
+    }
+  }
+
+  // "B-roll sendiri" (Gaya overlay): the client's pictures / videos, kept on our storage, in every clip's B-roll panels
+  async function addOverlayMedia(files: File[]) {
+    const room = MAX_OVERLAY_MEDIA - overlayMedia.length;
+    if (room <= 0) return setJobMsg({ err: true, text: `Maksimum ${MAX_OVERLAY_MEDIA} fail B-roll.` });
+    const got: OverlayMedia[] = [];
+    try {
+      for (const f of files.slice(0, room)) {
+        setMediaBusy(0);
+        const r = await uploadOwn(f, (n) => setMediaBusy(n), "clipper");
+        got.push(r.video ? { url: r.url, video: true } : { url: r.url });
+      }
+    } catch (e: any) {
+      setJobMsg({ err: true, text: e?.message || "Upload B-roll gagal" });
+    } finally {
+      setMediaBusy(null);
+      if (got.length) {
+        setOverlayMedia((cur) => overlayMediaOf([...cur, ...got]));
+        if (overlayStyle === "over") setOverlayStyle("ai"); // "Atas muka sahaja" has no B-roll panel
+      }
     }
   }
 
@@ -920,7 +947,7 @@ export default function ClipperTab({ projectId }: { projectId?: string }) {
                     <div className="lg:order-2 lg:sticky lg:top-4">
                       <ClipPreview jobId={job.id} mediaUrl={job.analysis?.media_url} clips={clips} auto={pickSet.size ? Math.min(...pickSet) : 0} autoPicked={pickSet.size > 0}
                         focus={(() => { const o = brollOpen?.startsWith(`${job.id}:`) ? brollOpen : capOpen?.startsWith(`${job.id}:`) ? capOpen : null; return o ? Number(o.split(":")[1]) : null; })()}
-                        settings={{ frame, captions, captionLook, captionPos, hookOn, jumpcut, coldOpen, polish, wmText, wmImage, cta, hookSec, overlayStyle, overlayNote, visual, own: ownClips, roll, hookPin }} theme={THEME} />
+                        settings={{ frame, captions, captionLook, captionPos, hookOn, jumpcut, coldOpen, polish, wmText, wmImage, cta, hookSec, overlayStyle, overlayNote, overlayMedia, visual, own: ownClips, roll, hookPin }} theme={THEME} />
                     </div>
                     <div className="lg:order-1 space-y-4 min-w-0">
                       <div>
@@ -1063,6 +1090,33 @@ export default function ClipperTab({ projectId }: { projectId?: string }) {
                           <Chip active={overlayStyle === "pip"} onClick={() => setOverlayStyle("pip")} title="B-roll penuh skrin, orang dalam kotak kecil bawah kanan">⛶ Full frame</Chip>
                           <Chip active={overlayStyle === "over"} onClick={() => setOverlayStyle("over")} title="Tulisan headline atas orang, tanpa B-roll">🅰️ Atas muka sahaja</Chip>
                         </div>
+                        <div className="mt-2 flex flex-wrap items-center gap-2">
+                          {overlayMedia.map((m, i) => (
+                            <span key={m.url} className="relative inline-flex" style={{ opacity: overlayStyle === "over" ? 0.4 : 1 }}>
+                              {m.video
+                                ? <video src={m.url} muted playsInline preload="metadata" className="w-12 h-12 rounded-lg object-cover" style={{ border: "1px solid var(--color-border)" }} />
+                                : <img src={m.url} alt={`B-roll ${i + 1}`} className="w-12 h-12 rounded-lg object-cover" style={{ border: "1px solid var(--color-border)" }} />}
+                              <button type="button" aria-label={`Buang B-roll ${i + 1}`} onClick={() => setOverlayMedia((cur) => cur.filter((x) => x.url !== m.url))}
+                                className="absolute -top-1.5 -right-1.5 rounded-full p-0.5" style={{ background: "rgba(0,0,0,0.75)" }}>
+                                <X className="w-3 h-3 text-white" />
+                              </button>
+                            </span>
+                          ))}
+                          {overlayMedia.length < MAX_OVERLAY_MEDIA && (
+                            <label className="relative px-2.5 py-1.5 rounded-lg text-[11px] font-extrabold cursor-pointer inline-flex items-center gap-1.5" style={overlayMedia.length ? off : on}>
+                              {mediaBusy !== null ? <><Loader2 className="w-3.5 h-3.5 animate-spin" />{mediaBusy}%</> : <><Upload className="w-3.5 h-3.5" />{overlayMedia.length ? "Tambah B-roll" : "Upload B-roll sendiri"}</>}
+                              <input type="file" accept="image/jpeg,image/png,image/webp,video/mp4,video/quicktime,video/webm,.jpg,.jpeg,.png,.webp,.mp4,.mov,.m4v,.webm" multiple disabled={mediaBusy !== null}
+                                className="absolute inset-0 opacity-0 cursor-pointer" aria-label="Upload B-roll sendiri untuk overlay"
+                                onChange={(e) => { void addOverlayMedia(Array.from(e.target.files ?? [])); e.target.value = ""; }} />
+                            </label>
+                          )}
+                        </div>
+                        <p className="text-[10px] leading-snug text-[var(--color-text-muted)] mt-1">
+                          {!overlayMedia.length ? `Pilihan: upload gambar / video anda (maks ${MAX_OVERLAY_MEDIA}) — panel B-roll setiap klip guna fail anda, bukan pilihan AI.`
+                            : overlayStyle === "over" ? "🅰️ Atas muka sahaja tiada panel B-roll — pilih ◧ Separuh skrin atau ⛶ Full frame untuk guna B-roll anda."
+                            : overlayStyle === "ai" ? "✓ Panel B-roll setiap klip guna fail anda (bergilir). AI pilih (campur) ada juga headline atas orang tanpa B-roll — pilih ◧ atau ⛶ supaya semua headline tunjuk B-roll anda."
+                            : "✓ Setiap headline tunjuk gambar / video anda, bergilir ikut klip."}
+                        </p>
                         <label className={`${label} mt-3`}>Arahan overlay (pilihan)</label>
                         <div className="flex flex-col sm:flex-row gap-1.5">
                           <textarea value={noteDraft} maxLength={300} rows={2} onChange={(e) => setNoteDraft(e.target.value)}

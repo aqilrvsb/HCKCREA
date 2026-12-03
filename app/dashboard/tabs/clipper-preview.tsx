@@ -3,8 +3,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, Loader2, Pause, Play, RotateCcw, Upload, Volume2, VolumeX } from "lucide-react";
 import {
-  captionFixMap, clipFlash, clipKey, clipSeed, coverOnTimeline, hookPinBool, isStitched, stitchedTimeline, type ClipPart, coverSig, faceTrack, fixedText, hookTo, overlaySig, polishOnTimeline, previewFaces, previewProps, previewTimeline,
-  type CoverShot, type HookPinChoice, type OverlayStyle, type OwnClip, type PWord, type PolishHeadline, type PolishKeyword, type PolishShot, type PolishZoom, type SrcFaces, type VisualMode,
+  captionFixMap, clipFlash, clipKey, clipSeed, coverOnTimeline, hookPinBool, isStitched, stitchedTimeline, type ClipPart, coverSig, faceTrack, fixedText, hookTo, overlaySig, polishOnTimeline, previewFaces, previewProps, previewTimeline, withOverlayMedia,
+  type CoverShot, type OverlayMedia, type HookPinChoice, type OverlayStyle, type OwnClip, type PWord, type PolishHeadline, type PolishKeyword, type PolishShot, type PolishZoom, type SrcFaces, type VisualMode,
 } from "@/lib/clipper-preview";
 import { uploadOwn } from "@/lib/upload-own";
 
@@ -38,6 +38,8 @@ export type PreviewSettings = {
   hookSec: 3 | 5 | 7;
   /** "Gaya overlay" + "Arahan overlay" (the headlines are made again for them) */
   overlayStyle: OverlayStyle; overlayNote: string;
+  /** "B-roll sendiri" (under Gaya overlay): the client's pictures / videos in every B-roll panel */
+  overlayMedia?: OverlayMedia[];
   /** "🎙️ Suara sahaja": the speaker on camera, or other pictures over the voice (stock B-roll / the client's own videos);
    *  roll = "🔄 Tukar B-roll" presses */
   visual: VisualMode; own: OwnClip[]; roll: number;
@@ -170,7 +172,8 @@ export default function ClipPreview({ jobId, mediaUrl, clips, auto, autoPicked, 
     if (cf) tl.words = tl.words.map((w) => (w.si in cf ? { ...w, w: cf[w.si] } : w)).filter((w) => w.w.trim());
     // the client's own overlay: corrected words and / or their B-roll in place of the AI's
     const bf = brollFixFor(clip.brollFix, clipKey(clip.start, clip.end), osig);
-    const heads = bf ? data.headlines.map((h, i) => {
+    const base = withOverlayMedia(data.headlines, settings.overlayStyle === "over" ? [] : settings.overlayMedia ?? [], clipSeed(jobId, clip.start, clip.end));
+    const heads = bf ? base.map((h, i) => {
       const o = bf[i];
       if (!o) return h;
       return {
@@ -178,7 +181,7 @@ export default function ClipPreview({ jobId, mediaUrl, clips, auto, autoPicked, 
         ...(o.lead !== undefined ? { lead: o.lead } : {}), ...(o.big ? { big: o.big.toUpperCase() } : {}), ...(o.box !== undefined ? { box: o.box } : {}),
         ...(o.url && h.kind !== "over" ? { media: o.video ? "video" as const : "photo" as const, candidates: [o.url], credit: undefined } : {}),
       };
-    }) : data.headlines;
+    }) : base;
     const pol = polishOnTimeline(tl, data.keywords, data.zooms, heads, data.shots);
     const cover = settings.visual !== "speaker" && data.cover?.length ? coverOnTimeline(tl, data.cover) : undefined;
     const props = previewProps({
@@ -429,7 +432,7 @@ export function ClipBrollEditor({ jobId, clip, onChange, onClose, theme, overlay
   jobId: string; clip: PClip; onChange: (bf: BrollFix | null) => void; onClose: () => void;
   theme: { primary: string; gradient: string; faint: string; soft: string };
   /** the Studio's overlay choice: the rows are the headlines made for it */
-  overlay: { style: OverlayStyle; note: string; hook_sec: number };
+  overlay: { style: OverlayStyle; note: string; hook_sec: number; media?: OverlayMedia[] };
 }) {
   const key = clipKey(clip.start, clip.end);
   const osig = overlaySig(overlay.style, overlay.note);
@@ -519,7 +522,9 @@ export function ClipBrollEditor({ jobId, clip, onChange, onClose, theme, overlay
       setFinding((f) => ({ ...f, [i]: false }));
     }
   }
-  const rows = (heads ?? []).map((h, i) => ({ h, i }));
+  // the Studio's own B-roll ("B-roll sendiri") in this clip's panels, as the preview + render place it
+  const studio = withOverlayMedia(heads ?? [], overlay.media ?? [], clipSeed(jobId, clip.start, clip.end));
+  const rows = (heads ?? []).map((h, i) => ({ h: studio[i] !== h ? { ...studio[i], query: h.query } : h, i, mine: studio[i] !== h }));
   return (
     <div className="rounded-lg p-3 space-y-2" style={{ border: `1px solid ${theme.soft}`, background: theme.faint }}>
       <div className="text-[11px] font-extrabold text-[var(--color-text-primary)]">🎬 Overlay klip — betulkan teks &amp; tukar B-roll sebelum jana</div>
@@ -528,7 +533,7 @@ export function ClipBrollEditor({ jobId, clip, onChange, onClose, theme, overlay
         <div className="flex items-center gap-2 text-[11px] text-[var(--color-text-muted)]"><Loader2 className="w-3.5 h-3.5 animate-spin" /> AI sedang susun headline &amp; pilih B-roll…</div>
       )}
 
-      {rows.map(({ h, i }) => {
+      {rows.map(({ h, i, mine }) => {
         const own = fix[i];
         const ai = h.candidates?.[0];
         const up = pct[i];
@@ -547,7 +552,7 @@ export function ClipBrollEditor({ jobId, clip, onChange, onClose, theme, overlay
             <div className="flex-1 min-w-0 space-y-1">
               <div className="text-[11px] font-extrabold text-[var(--color-text-primary)]">
                 {h.kind === "split" ? "Split-screen" : h.kind === "pip" ? "Sudut — orang kecil bawah kanan" : "Headline atas orang"}
-                {media && <span className="font-normal text-[10px] text-[var(--color-text-muted)]"> · {own?.url ? (own.ai ? `pilihan AI baru "${own.ai}"` : "✓ B-roll anda") : ai ? `pilihan AI${h.query ? ` "${h.query}"` : ""}` : "tiada gambar sesuai — latar warna"}</span>}
+                {media && <span className="font-normal text-[10px] text-[var(--color-text-muted)]"> · {own?.url ? (own.ai ? `pilihan AI baru "${own.ai}"` : "✓ B-roll anda") : mine ? "✓ B-roll anda (Studio)" : ai ? `pilihan AI${h.query ? ` "${h.query}"` : ""}` : "tiada gambar sesuai — latar warna"}</span>}
               </div>
               <div className="grid gap-1">
                 {field("lead", "Ayat pembuka (italic)", 34)}
