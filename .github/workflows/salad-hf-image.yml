@@ -1,8 +1,12 @@
 # SaladCloud A/B test (2026-12-03): build the HyperFrames render image (salad/hf-render) and push it to ttl.sh
-# (anonymous registry, expires in 24 h — public code only, no secrets). Run by hand.
+# (anonymous registry, expires in 24 h — public code only, no secrets). Runs when the test files change, or by hand.
+# The image name follows the commit: ttl.sh/peninglab-hf-<sha>:24h
 name: salad-hf-image
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["salad/hf-render/**", ".github/workflows/salad-hf-image.yml"]
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -18,7 +22,7 @@ jobs:
           du -sh ctx/*
       - name: Build and push
         run: |
-          TAG="ttl.sh/plhf-${{ github.run_id }}-$(openssl rand -hex 6):24h"
+          TAG="ttl.sh/peninglab-hf-${{ github.sha }}:24h"
           docker build -f salad/hf-render/Dockerfile -t "$TAG" ctx
           docker push "$TAG"
           docker images "$TAG" --format '{{.Size}}'
