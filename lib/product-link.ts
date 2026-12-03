@@ -70,24 +70,78 @@ function joinDescBlocks(blocks: any): string {
 const NOT_PRODUCT = "Link ni link VIDEO / profil, bukan link produk. Buka produk (tekan beg kuning → produk) → Share → Copy link, dan paste link itu.";
 const NO_DATA = "TikTok Shop tak bagi data produk ni — biasanya produk dah tak dijual, disekat untuk Malaysia, atau link dah tamat. Buka produk di TikTok Shop → Share → Copy link baru, atau isi nama & gambar manual.";
 
-async function fromTikTok(url: string): Promise<{ name: string; images: string[]; text: string; price?: string } | { error: string }> {
+type TikTokGot = { name: string; images: string[]; text: string; price?: string };
+
+/** The product as TikTok's own page carries it: the signed URL a share link redirects to (…/view/product/<id>?…&checksum=…)
+ *  serves the full product page to a phone browser, with the same product_info block TikHub returns (title, images,
+ *  desc_blocks, price) in its __MODERN_ROUTER_DATA__ JSON. Free; null when TikTok answers a security check instead. */
+async function fromTikTokPage(pageUrl: string): Promise<TikTokGot | null> {
+  try {
+    const res = await fetch(pageUrl, {
+      headers: {
+        "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1",
+        "Accept-Language": "ms-MY,ms;q=0.9,en;q=0.8",
+      },
+      redirect: "follow",
+      signal: AbortSignal.timeout(20_000),
+    });
+    if (!res.ok) return null;
+    const html = await res.text();
+    const m = html.match(/<script[^>]*id="__MODERN_ROUTER_DATA__"[^>]*>([\s\S]*?)<\/script>/);
+    if (!m) return null;
+    let pi: any = null;
+    const walk = (o: any, depth: number) => {
+      if (pi || !o || typeof o !== "object" || depth > 14) return;
+      if (o.component_name === "product_info") { pi = o.component_data?.product_info ?? null; return; }
+      for (const v of Object.values(o)) walk(v, depth + 1);
+    };
+    walk(JSON.parse(m[1]), 0);
+    return pi ? productInfo(pi) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** TikTok's product_info block (page or TikHub) → name / photos / text / price; null without a name. */
+function productInfo(pi: any): TikTokGot | null {
+  const pm = pi?.product_model || {}; // pre-late-2026 shape
+  const name = String(pi?.title || pm.name || "").trim();
+  if (!name) return null;
+  const imgs: any[] = Array.isArray(pi.images) && pi.images.length ? pi.images : Array.isArray(pm.images) ? pm.images : [];
+  const images = imgs
+    .map((im: any) => String(im?.url_list?.[0] || im?.url_list?.[1] || ""))
+    .filter((u) => /^https?:\/\//.test(u))
+    .slice(0, 3);
+  const text = joinDescBlocks(pi.desc_blocks) || String(pm.description || "");
+  const price = String(pi.price?.real_price || "").trim() || undefined;
+  return { name, images, text, price };
+}
+
+async function fromTikTok(url: string): Promise<TikTokGot | { error: string }> {
   if (isTikTokVideoUrl(url)) return { error: NOT_PRODUCT };
   const cfg = await getTikHubConfig();
   let productId = tiktokProductId(url);
+  // a signed product page (what a share link lands on, or a link copied from the browser after it) reads for free
+  let signed = /[?&]checksum=/.test(url) && productId ? url : "";
   if (!productId) {
     const hop = await followShareLink(url);
     productId = hop.id;
+    if (productId && /[?&]checksum=/.test(hop.final)) signed = hop.final;
     if (!productId && isTikTokVideoUrl(hop.final)) return { error: NOT_PRODUCT };
     // TikTok's own redirect gave no id (an affiliate / new-style link): TikHub's web resolver
     if (!productId && cfg.token) productId = await tikhubShareLinkToProductId(url, cfg.base, cfg.token);
   }
   if (!productId) return { error: "Tak jumpa ID produk dalam link TikTok ni (link mungkin dah tamat). Buka produk → Share → Copy link baru." };
+  if (signed) {
+    const page = await fromTikTokPage(signed);
+    if (page) return page;
+    console.warn("[product-link] tiktok page gave no product", productId);
+  }
   if (!cfg.token) return { error: "TikHub token belum di-set (admin)." };
 
   // Malaysia first (two tries — TikHub's own hiccups), then the other regions side by side: a seller outside Malaysia
   // answers "Request failed" for MY. A failed call is not charged; an answer without a product is (and ends the search).
-  type Got = { name: string; images: string[]; text: string; price?: string };
-  const once = async (region: string): Promise<{ got?: Got; empty?: true; err?: string }> => {
+  const once = async (region: string): Promise<{ got?: TikTokGot; empty?: true; err?: string }> => {
     try {
       const res = await fetch(`${cfg.base}/api/v1/tiktok/shop/web/fetch_product_detail_v3?product_id=${encodeURIComponent(productId!)}&region=${region}`, {
         headers: { Authorization: `Bearer ${cfg.token}` },
@@ -100,17 +154,8 @@ async function fromTikTok(url: string): Promise<{ name: string; images: string[]
         return { err: res.status === 400 || /request failed/i.test(why) ? NO_DATA : `TikHub HTTP ${res.status}${why ? `: ${why}` : ""}` };
       }
       const comps: any[] = j?.data?.product_data?.page_config?.components_map || [];
-      const pi = comps.find((c) => c?.component_name === "product_info")?.component_data?.product_info || {};
-      const pm = pi.product_model || {}; // pre-late-2026 shape
-      const name = String(pi.title || pm.name || "").trim();
-      const imgs: any[] = Array.isArray(pi.images) && pi.images.length ? pi.images : Array.isArray(pm.images) ? pm.images : [];
-      const images = imgs
-        .map((im: any) => String(im?.url_list?.[0] || im?.url_list?.[1] || ""))
-        .filter((u) => /^https?:\/\//.test(u))
-        .slice(0, 3);
-      const text = joinDescBlocks(pi.desc_blocks) || String(pm.description || "");
-      const price = String(pi.price?.real_price || "").trim() || undefined;
-      return name ? { got: { name, images, text, price } } : { empty: true };
+      const got = productInfo(comps.find((c) => c?.component_name === "product_info")?.component_data?.product_info || {});
+      return got ? { got } : { empty: true };
     } catch (e: any) {
       return { err: `TikHub: ${e?.message || "network"}` };
     }
@@ -235,6 +280,9 @@ async function writeDetail(name: string, text: string, price: string | undefined
     temperature: 0.2,
     maxTokens: 500,
     timeoutMs: 60_000,
+    // a stalled pool must not hold the form for a minute: the next provider starts beside it after 20 s
+    hedgeAfterMs: 20_000,
+    deadline: Date.now() + 75_000,
   }).catch(() => ({ ok: false as const, content: "" }));
   const out = String((r as any)?.content || "").trim();
   if (r.ok && out) return out.slice(0, 3000);
