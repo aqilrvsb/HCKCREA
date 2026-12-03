@@ -48,9 +48,16 @@ export const headK = (h: PlacedHeadline, frame: number) => {
 
 /** Layout + entrance variant for headline k of a video (seeded: the same video always gets the same). */
 export const variantFor = (kind: HeadKind, seed: number, k: number) => {
-  const n = kind === 'split' ? 5 : 3;
+  // over: v3 = the card on a gradient page (the owner's reference set, 2026-12-03)
+  const n = kind === 'split' ? 5 : kind === 'over' ? 4 : 3;
   return ((seed >>> (3 + k)) + k * 2) % n;
 };
+
+/** "over" v3 — the speaker's whole frame shrinks into a rounded card on an animated gradient page, the headline
+ *  above it (the reference set's card-on-gradient pattern interrupt): the card's box on the 1080 × 1920 frame. */
+const CARD_S = 0.58;
+const CARD = { w: 1080 * CARD_S, h: 1920 * CARD_S, x: (1080 - 1080 * CARD_S) / 2, y: 1920 - 120 - 1920 * CARD_S };
+const isCard = (h: PlacedHeadline) => h.kind === 'over' && h.v === 3;
 export const boxColor = (seed: number, k: number, accent: string, look: Look) => {
   const pool = [BOX_COLORS[(seed >>> 5) % BOX_COLORS.length], accent, look.second, look.hi].filter((c) => /^#[0-9a-f]{6}$/i.test(c || ''));
   return pool[(k + (seed >>> 9)) % pool.length] || '#FF6A13';
@@ -62,6 +69,10 @@ export function headCamera(heads: PlacedHeadline[], frame: number): React.CSSPro
   if (!h) return null;
   const k = headK(h, frame);
   if (h.kind === 'split' && h.dy) return { transform: `translateY(${(h.dy * k).toFixed(1)}px)` };
+  if (isCard(h)) {
+    const s = 1 + (CARD_S - 1) * k;
+    return { transform: `translate(${(CARD.x * k).toFixed(1)}px, ${(CARD.y * k).toFixed(1)}px) scale(${s.toFixed(4)})`, transformOrigin: '0 0' };
+  }
   if (h.kind === 'pip' && h.pip) {
     const p = h.pip;
     const s = 1 + (p.scale - 1) * k;
@@ -74,6 +85,12 @@ export function headCamera(heads: PlacedHeadline[], frame: number): React.CSSPro
 }
 /** The dock's clip (screen px) while the speaker is shrunk; applied on an un-transformed wrapper. */
 export function headClip(heads: PlacedHeadline[], frame: number): React.CSSProperties | null {
+  const c = heads.find((x) => frame >= x.s && frame < x.e && isCard(x));
+  if (c) {
+    const k = headK(c, frame);
+    const l = CARD.x * k, t = CARD.y * k, r = (1080 - CARD.x - CARD.w) * k, b = (1920 - CARD.y - CARD.h) * k;
+    return { clipPath: `inset(${t.toFixed(1)}px ${r.toFixed(1)}px ${b.toFixed(1)}px ${l.toFixed(1)}px round ${(40 * k).toFixed(1)}px)` };
+  }
   const h = heads.find((x) => frame >= x.s && frame < x.e && x.kind === 'pip' && x.pip);
   if (!h || !h.pip) return null;
   const k = headK(h, frame);
@@ -158,6 +175,21 @@ function Fill({ h, frame, look }: { h: PlacedHeadline; frame: number; look: Look
 
 /** Behind the speaker's layer: the full-frame B-roll a "pip" docks the speaker over. */
 export function HeadlineBack({ heads, frame, look }: { heads: PlacedHeadline[]; frame: number; look: Look }) {
+  const c = heads.find((x) => frame >= x.s && frame < x.e && isCard(x));
+  if (c) {
+    // the page behind the card: soft colour blobs drifting on the look's background, a faint grid
+    const t = (frame - c.s) / 30;
+    const bg = look.palette?.bg ?? '#141414';
+    return (
+      <AbsoluteFill style={{ background: bg, overflow: 'hidden' }}>
+        <AbsoluteFill style={{ background: `radial-gradient(40% 30% at ${(30 + 8 * Math.sin(t * 0.7)).toFixed(1)}% ${(22 + 6 * Math.cos(t * 0.5)).toFixed(1)}%, ${c.color}cc 0%, transparent 70%),`
+          + ` radial-gradient(45% 35% at ${(72 + 7 * Math.cos(t * 0.6)).toFixed(1)}% ${(70 + 6 * Math.sin(t * 0.8)).toFixed(1)}%, ${look.second && look.second !== '#111111' ? look.second : '#FF5FA2'}aa 0%, transparent 70%),`
+          + ` radial-gradient(35% 25% at 50% 45%, ${look.hi}55 0%, transparent 70%)` }} />
+        <AbsoluteFill style={{ backgroundImage: 'linear-gradient(rgba(255,255,255,0.06) 2px, transparent 2px), linear-gradient(90deg, rgba(255,255,255,0.06) 2px, transparent 2px)',
+          backgroundSize: '72px 72px', backgroundPosition: `0 ${((frame - c.s) * 0.6) % 72}px` }} />
+      </AbsoluteFill>
+    );
+  }
   const h = heads.find((x) => frame >= x.s && frame < x.e && x.kind === 'pip');
   if (!h) return null;
   return (
@@ -174,6 +206,19 @@ export function HeadlineFront({ heads, frame, look }: { heads: PlacedHeadline[];
   if (!h) return null;
   const k = headK(h, frame);
   const d = frame - h.s;
+
+  if (isCard(h)) {
+    // v3: the card's frame once it has landed, the headline in the page's top band
+    return (
+      <AbsoluteFill style={{ pointerEvents: 'none' }}>
+        <div style={{ position: 'absolute', left: CARD.x - 6, top: CARD.y - 6, width: CARD.w + 12, height: CARD.h + 12, borderRadius: 46,
+          border: '6px solid rgba(255,255,255,0.9)', opacity: Math.max(0, (k - 0.7) / 0.3), boxShadow: '0 30px 70px rgba(0,0,0,0.5)' }} />
+        <div style={{ position: 'absolute', top: 170, left: 40, right: 40, height: CARD.y - 200, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+          <Lines h={{ ...h, box: h.box }} frame={frame} align="center" width={1000} bigStyle="big" />
+        </div>
+      </AbsoluteFill>
+    );
+  }
 
   if (h.kind === 'over') {
     // v0 centred waterfall · v1 editorial, left-aligned, the big line sweeping in from the left · v2 the big line
