@@ -478,12 +478,13 @@ def _render_parallel(comp: str, props: dict, d: Path, out: Path, scale: float, p
 IDLE_CHUNK = 10   # render chunks: spawned in bursts, each one runs once
 IDLE_JOB = 15     # orchestrators / CPU helpers
 IDLE_GPU = 30     # GPU functions: a clip batch's calls land within seconds of each other
-# A Starter workspace runs ≤ 100 containers / 10 GPUs at once. A 50-clip CLIPPER batch would want ~550: without caps
-# the orchestrators (each waiting on its chunks / GPU) could fill every slot and starve the helpers they wait for.
-# Caps keep room for each kind of work; anything past a cap waits in Modal's queue and starts as slots free up.
-MAX_JOBS = 36     # run_job orchestrators per workspace
-MAX_CHUNKS = 40   # HyperFrames render chunks per workspace
-MAX_HELPERS = 8   # CPU helpers (speaker detection, OCR guard, Remotion / Editor renders)
+# A Starter workspace runs ≤ 250 containers / 10 GPUs at once (raised from 100 on 2026-11-26). A 50-clip CLIPPER batch
+# wants ~650 (50 orchestrators + ~600 chunks): without caps the orchestrators (each waiting on its chunks / GPU) could
+# fill every slot and starve the helpers they wait for. Caps keep room for each kind of work; anything past a cap waits
+# in Modal's queue and starts as slots free up. Sized for 250 (was 36 / 40 / 8 for the old 100).
+MAX_JOBS = 50     # run_job orchestrators per workspace
+MAX_CHUNKS = 130  # HyperFrames render chunks per workspace (a 50-clip batch: ~5 waves instead of ~15)
+MAX_HELPERS = 12  # CPU helpers (speaker detection, OCR guard, Remotion / Editor renders)
 
 
 @app.function(image=render_image, cpu=(4.0, 8.0), memory=(4096, 16384), timeout=1500, volumes={JOBS_ROOT: JOBS},
@@ -557,8 +558,9 @@ def _hf_chunk_frames(total: int) -> int:
 
 
 # A chunk's Chrome captures frames one after another: it used ~0.5 core and ≤ 1.5 GiB (modal_hfbench.py, 2026-12-03,
-# same 36-s clip, cold): requesting 1 core (bursting to 4) rendered as fast as 4 / 8 cores at ~1/4 of the chunk bill.
-@app.function(image=hf_render_image, cpu=(1.0, 4.0), memory=(2048, 8192), timeout=900, volumes={JOBS_ROOT: JOBS},
+# same 36-s clip, cold): requesting 1 core (bursting to 4) rendered as fast as 4 / 8 cores at ~1/4 of the chunk bill;
+# 0.5 core (2026-12-04, alternated with 1 core under the same load) rendered as fast again at −43% (≈ 0.5 core used).
+@app.function(image=hf_render_image, cpu=(0.5, 4.0), memory=(1536, 8192), timeout=900, volumes={JOBS_ROOT: JOBS},
               scaledown_window=IDLE_CHUNK, max_containers=MAX_CHUNKS)
 def hf_chunk(job: str, idx: int) -> dict:
     """Render chunk `idx` of a job's HyperFrames plan (waits for the plan to land on the Volume)."""
@@ -2765,7 +2767,9 @@ def _final_check(d: Path, out: Path, dur: float, p: dict, props: dict) -> dict:
             "patched": bool(tracks)}
 
 
-@app.function(image=matte_image, gpu=["L40S", "L4"], cpu=(2.0, 8.0), memory=(8192, 16384), timeout=600,
+# L4 first (2026-12-04 bench, same job, 360 frames: L4 52–67 s / $0.011–0.014 vs L40S 37–46 s / $0.020–0.025 — the
+# L40S is 2.7× the L4's price since Modal's 2 Dec repricing), the L40S when no L4 is free
+@app.function(image=matte_image, gpu=["L4", "L40S"], cpu=(2.0, 8.0), memory=(8192, 16384), timeout=600,
               volumes={JOBS_ROOT: JOBS}, scaledown_window=IDLE_GPU)
 def matte_windows(job: str, windows: list) -> list:
     """Cut the subject out of video.mp4 for each [first, end) frame window → {"webm": VP9-with-alpha bytes (same
@@ -2877,7 +2881,10 @@ def matte_windows(job: str, windows: list) -> list:
 
 
 # ── job + endpoints ───────────────────────────────────────────────────────────
-@app.function(image=hf_render_image, cpu=(4.0, 8.0), memory=(8192, 16384), timeout=2400, secrets=SECRETS,
+# The orchestrator mostly waits (the AI plan, the GPU helpers, the render chunks) and Modal bills max(request, usage):
+# it requests 1 core / 4 GiB and still bursts to 8 cores / 16 GiB for its ffmpeg steps (2026-12-04, was 4 cores / 8 GiB
+# requested for the whole ~4-min job — the biggest line of the bill).
+@app.function(image=hf_render_image, cpu=(1.0, 8.0), memory=(4096, 16384), timeout=2400, secrets=SECRETS,
               volumes={JOBS_ROOT: JOBS}, scaledown_window=IDLE_JOB, max_containers=MAX_JOBS)
 def run_job(payload: dict) -> dict:
     import shutil

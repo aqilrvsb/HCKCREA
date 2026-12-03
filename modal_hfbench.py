@@ -89,7 +89,34 @@ def chunk_c1to8(plan_dir: str, idx: int) -> dict:
     return _chunk(plan_dir, idx)
 
 
-FNS = {"c4": (chunk_c4, 4.0, 4.0), "c1to4": (chunk_c1to4, 1.0, 2.0), "c2": (chunk_c2, 2.0, 4.0),
+@app.function(cpu=(0.5, 4.0), memory=(1536, 8192), **KW)
+def chunk_c05to4(plan_dir: str, idx: int) -> dict:
+    return _chunk(plan_dir, idx)
+
+
+# the speaker cut-out (matte_windows) on one GPU type each: the same job, the same frame windows
+matte_image = mm.matte_image.add_local_python_source("modal_motion")
+MW = dict(image=matte_image, cpu=(2.0, 8.0), memory=(8192, 16384), timeout=900, volumes={J: JOBS}, scaledown_window=2)
+
+
+def _matte(job: str, windows: list) -> dict:
+    t0 = time.time()
+    out = mm.matte_windows.local(job, windows)
+    return {"sec": round(time.time() - t0, 1), "frames": sum(int(b) - int(a) for a, b in windows),
+            "ok": all(o.get("webm") for o in out), "kb": [round(len(o.get("webm") or b"") / 1024) for o in out]}
+
+
+@app.function(gpu="L4", **MW)
+def matte_l4(job: str, windows: list) -> dict:
+    return _matte(job, windows)
+
+
+@app.function(gpu="L40S", **MW)
+def matte_l40s(job: str, windows: list) -> dict:
+    return _matte(job, windows)
+
+
+FNS = {"c05to4": (chunk_c05to4, 0.5, 1.5), "c4": (chunk_c4, 4.0, 4.0), "c1to4": (chunk_c1to4, 1.0, 2.0), "c2": (chunk_c2, 2.0, 4.0),
        "c8": (chunk_c8, 8.0, 4.0), "c1to8": (chunk_c1to8, 1.0, 2.0)}  # fn, CPU request (cores), memory request (GiB)
 
 
@@ -172,6 +199,19 @@ def bench(job: str, configs: list) -> list:
 
 @app.local_entrypoint()
 def main(job: str, set: str = "full"):
+    if set == "r2":  # round 2: chunk 1 core vs 0.5 core (alternated, same load) + matte on L4 vs L40S (twice each)
+        b1 = {"name": "B 3s, request 1 (limit 4)", "sec": 3, "fn": "c1to4"}
+        b05 = {"name": "B05 3s, request 0.5 (limit 4)", "sec": 3, "fn": "c05to4"}
+        res = bench.remote(job, [b1, b05, b1, b05])
+        print("=== RESULTS ===")
+        for r in res:
+            print(json.dumps(r))
+        windows = [[30, 210], [420, 600]]  # two 6-s windows of the clip (360 frames)
+        for name, fn in (("L4", matte_l4), ("L40S", matte_l40s), ("L4", matte_l4), ("L40S", matte_l40s)):
+            r = fn.remote(job, windows)
+            price = {"L4": 0.000206, "L40S": 0.000553}[name]
+            print(json.dumps({"matte_gpu": name, **r, "gpu_cost": round(r["sec"] * price, 5)}))
+        return
     if set == "abc2":  # A / B / C alternated twice: every setting sees the same platform load
         a = {"name": "A prod: 3s, 4 cores", "sec": 3, "fn": "c4"}
         b = {"name": "B 3s, request 1 (limit 4)", "sec": 3, "fn": "c1to4"}
