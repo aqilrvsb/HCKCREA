@@ -19,7 +19,7 @@
 import React, { useMemo } from 'react';
 import { AbsoluteFill, Audio, Easing, OffthreadVideo, Sequence, interpolate, useCurrentFrame, useVideoConfig } from 'remotion';
 import { noise2D } from '@remotion/noise';
-import { BRollFullSeries, BRollPipLayer, fitPip, type PlacedBRoll } from './brollPro';
+import { BRollFullSeries, BRollPipLayer, CoverLayer, fitPip, type PlacedBRoll, type PlacedCover } from './brollPro';
 import { CaptionsPro } from './captionsPro';
 import { CAP_LOOKS, CaptionsLook, type CapLookId } from './captionsLooks';
 import { EndCardPro } from './endCardPro';
@@ -46,7 +46,10 @@ type ProProps = EditProps & { lookSeed?: number; musicBpm?: number; direction?: 
   /** QA stills only (made before the matte returns): the planned cut-out windows, seconds */
   cutoutsPlanned?: { s: number; e: number }[];
   /** REQUIRED headline layouts (lib/motion-headline.ts): over the speaker, a split panel, the speaker docked in a box */
-  headlines?: { kind: HeadKind; at: string | number; to?: string | number; lead?: string; big: string; box?: string; media?: { src: string; video?: boolean } }[] };
+  headlines?: { kind: HeadKind; at: string | number; to?: string | number; lead?: string; big: string; box?: string; media?: { src: string; video?: boolean } }[];
+  /** CLIPPER "Suara sahaja": full-frame pictures over the voice, each from its word to the next shot (the first opens the
+   *  video) — the speaker's video stays underneath for its sound only */
+  cover?: { at: string | number; src: string; video?: boolean; from?: number }[] };
 
 const DEFAULT_DUR = 2.6;
 const BROLL_DUR = 2.4;
@@ -139,6 +142,18 @@ export const MotionEditPro: React.FC<ProProps> = (p) => {
     });
     const hookEnd = p.hook?.text ? Math.min(last, fr(cue(p.hook.to, 2.4))) : 0;
     const ctaStart = p.cta?.text ? Math.min(Math.max(0, fr(cue(p.cta.at, 0))), Math.max(0, last - fr(1.6))) : -1;
+
+    // "Suara sahaja" (CLIPPER): the cover shots back to back from frame 0 to the end — cut on their words, ≥ 0.9 s each
+    const covers: PlacedCover[] = [];
+    for (const c of (p.cover ?? []).slice(0, 60)) {
+      if (!c?.src) continue;
+      const s = covers.length ? fr(cue(c.at, -1)) : 0;
+      if (s < 0 || s >= last - fr(0.6)) continue;
+      const prev = covers[covers.length - 1];
+      if (prev && s - prev.s < fr(0.9)) continue;
+      covers.push({ s, e: durationInFrames, src: c.src, video: c.video !== false, k: covers.length, ...(c.from ? { from: c.from } : {}) });
+    }
+    covers.forEach((c, i) => { c.e = covers[i + 1]?.s ?? durationInFrames; });
 
     // beat grid of the generated music bed (it starts on a downbeat at 0)
     const beat = p.music && p.musicBpm && p.musicBpm > 40 ? (60 / p.musicBpm) * fps : 0;
@@ -711,10 +726,10 @@ export const MotionEditPro: React.FC<ProProps> = (p) => {
     })();
 
     return {
-      heads, look, faces, placed, slots, zooms, broll, scenes, floats, sides, banners, focus, tilts, smashes, cuts, behinds, spots, shakes, flashes, breaks, confetti, cutFrames, bumps, crashes, punches, whips, sfx, hookEnd, ctaStart, ctaBand,
+      heads, look, faces, placed, slots, zooms, broll, covers, scenes, floats, sides, banners, focus, tilts, smashes, cuts, behinds, spots, shakes, flashes, breaks, confetti, cutFrames, bumps, crashes, punches, whips, sfx, hookEnd, ctaStart, ctaBand,
       pages: cap.on ? toPages(words, Math.min(6, Math.max(1, capLook ? CAP_LOOKS[capLook].maxWords : cap.maxWords || 3))) : [],
     };
-  }, [p.words, p.overlays, p.zooms, p.hook, p.facts, p.rehook, p.cta, p.broll, p.faces, p.headlines, p.cuts, p.hookSfx, p.keywords, p.music, p.musicBpm,
+  }, [p.words, p.overlays, p.zooms, p.hook, p.facts, p.rehook, p.cta, p.broll, p.cover, p.faces, p.headlines, p.cuts, p.hookSfx, p.keywords, p.music, p.musicBpm,
     p.lookSeed, p.direction, accent, fps, durationInFrames, cap.on, cap.maxWords, cap.style, capCenter, style, gempak, capLook]);
   const look = plan.look;
   const cam = look.camera;
@@ -825,6 +840,9 @@ export const MotionEditPro: React.FC<ProProps> = (p) => {
         <AbsoluteFill style={{ transform: camTransform, transformOrigin: origin, filter: whipBlur > 0.5 ? `${look.grade.filter} url(#hf-whip)` : look.grade.filter }}>
           <OffthreadVideo src={p.video} toneMapped={false} style={{ width: '100%', height: '100%', objectFit: 'cover', ...(spotK > 0.02 ? { filter: `blur(${(12 * spotK).toFixed(1)}px)` } : {}) }} />
           <TapeLayer tracks={p.tapes} />
+          {/* "Suara sahaja": the pictures cover the speaker (whose video keeps playing underneath for the voice); the
+              virtual camera's punch-ins, bumps and drift move them like the speaker shot */}
+          {plan.covers.length > 0 && <CoverLayer items={plan.covers} />}
           {spotK > 0 && <AbsoluteFill style={{ background: `radial-gradient(ellipse 70% 55% at 50% 40%, rgba(0,0,0,${(0.35 * spotK).toFixed(3)}) 0%, rgba(0,0,0,${(0.72 * spotK).toFixed(3)}) 100%)` }} />}
           {behind && <BehindText text={behind.text} d={frame - behind.s} out={interpolate(frame, [behind.e - 6, behind.e], [1, 0], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' })}
             headTop={behind.headTop} fitW={behind.fitW} face={look.display} color={behind.tone ? (behind.tone === 'white' ? '#fff' : behind.tone === 'yellow' ? '#FFD93B' : behind.tone === 'red' ? '#F2443F' : behind.tone === 'green' ? '#3DDC97' : behind.tone === 'blue' ? '#4FB3FF' : look.hi) : '#fff'} />}
@@ -844,6 +862,8 @@ export const MotionEditPro: React.FC<ProProps> = (p) => {
         </AbsoluteFill>
         {look.grade.lift && <AbsoluteFill style={{ background: look.grade.lift, pointerEvents: 'none' }} />}
         <AbsoluteFill style={{ background: `radial-gradient(ellipse 78% 62% at 50% 44%, rgba(0,0,0,0) 58%, rgba(0,0,0,${look.grade.vignette}) 100%)`, pointerEvents: 'none' }} />
+        {/* busy stock footage under the captions: a low shade keeps them readable */}
+        {plan.covers.length > 0 && <AbsoluteFill style={{ background: 'linear-gradient(180deg, rgba(0,0,0,0) 52%, rgba(0,0,0,0.36) 100%)', pointerEvents: 'none' }} />}
 
         <BRollFullSeries items={plan.broll} look={look} />
 

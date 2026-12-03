@@ -38,6 +38,42 @@ export const hookTo = (sec: number | undefined): number | undefined => (sec === 
 /** The key a headline variant is kept under ("" = the AI's own mix: no variant). */
 export const overlaySig = (style: OverlayStyle, note: string) => (style === "ai" && !note ? "" : `${style}|${note}`);
 
+// ── "🎙️ Suara sahaja" (client request 2026-12-03): the clip's voice under other pictures, so many posts made from one
+//    LIVE recording don't look alike (TikTok "unoriginal content"). lib/clipper-cover writes the shots; the renderer
+//    (MotionEditPro props.cover) plays them full-frame over the speaker's video, the voice stays. ──
+/** "speaker" = the speaker on camera (as before); "broll" = stock footage matched to what is said; "own" = the
+ *  client's own videos (product shots, anything) cut across the clip */
+export type VisualMode = "speaker" | "broll" | "own";
+export const visualModeOf = (v: unknown): VisualMode => (v === "broll" || v === "own" ? v : "speaker");
+/** one of the client's own videos (our storage) and its length in seconds */
+export type OwnClip = { url: string; dur: number };
+export const MAX_OWN_CLIPS = 6;
+export const ownClipsOf = (v: unknown): OwnClip[] => (Array.isArray(v) ? v : [])
+  .map((x) => ({ url: String((x as OwnClip)?.url || ""), dur: Math.max(0, Number((x as OwnClip)?.dur) || 0) }))
+  .filter((x) => /^https:\/\/[^\s"'<>]+$/.test(x.url) && x.url.length < 600)
+  .slice(0, MAX_OWN_CLIPS);
+export const rollOf = (v: unknown) => Math.max(0, Math.min(999, Math.floor(Number(v) || 0)));
+/** One shot of the cover: from its word ("wN" on the clip's words; the first shot always opens the clip) to the next
+ *  shot. `from`: where an own video starts (seconds); `q`: the stock search it came from. */
+export type CoverShot = { at: string; src: string; video: boolean; from?: number; q?: string };
+/** the cover made for a clip and a choice, kept on the analysis row (`words` = the words it was made on) */
+export type CoverRef = { words: string[]; shots: CoverShot[]; at: number };
+/** The key a cover is kept under ("" = the speaker: no cover). `roll` = "🔄 Tukar B-roll" presses (another pick). */
+export const coverSig = (mode: VisualMode, own: OwnClip[], roll: number) =>
+  (mode === "speaker" ? "" : mode === "own" ? `own|${roll}|${own.map((o) => o.url.slice(-24)).join(",")}` : `broll|${roll}`);
+
+/** The cover's shots moved onto other words (index map from alignWords / a timeline); a shot whose word is gone
+ *  joins the one before it. */
+export function mapCover(shots: CoverShot[], near: (i: number) => number): CoverShot[] {
+  const out: CoverShot[] = [];
+  for (const [k, s] of shots.entries()) {
+    const a = k === 0 ? Math.max(0, near(0)) : near(Number(/^w(\d+)/.exec(s.at)?.[1] ?? -1));
+    if (a < 0 || (out.length && Number(out[out.length - 1].at.slice(1)) >= a)) continue;
+    out.push({ ...s, at: `w${k === 0 ? 0 : a}` });
+  }
+  return out;
+}
+
 /** Every headline in the chosen layout. A panel (split ↔ pip) keeps its picture; an "over" made into a panel has none
  *  yet (lib/clipper-overlay finds it — candidates undefined); a panel made into an "over" drops its picture. */
 export function styleHeadlines<T extends { kind: "over" | "split" | "pip"; query?: string; media?: "video" | "photo"; candidates?: string[] }>(heads: T[], style: OverlayStyle): T[] {
@@ -267,6 +303,31 @@ export function polishOnTimeline(tl: Timeline, keywords: PolishKeyword[], zooms:
   return { keywords: kw, zooms: zm, headlines: hd, shots: sh };
 }
 
+/** A word index on the clip's words → the nearest one present in the map (± 5 words), or -1. */
+const nearIn = (has: (i: number) => number) => (i: number) => {
+  for (let d = 0; d < 6; d++) {
+    if (has(i + d) >= 0) return has(i + d);
+    if (has(i - d) >= 0) return has(i - d);
+  }
+  return -1;
+};
+
+/** The cover (made on the clip's words) on the preview timeline's words. */
+export function coverOnTimeline(tl: Timeline, shots: CoverShot[]): CoverShot[] {
+  const at = new Map<number, number>();
+  tl.words.forEach((w, k) => { if (!w.teaser && !at.has(w.si)) at.set(w.si, k); });
+  return mapCover(shots, nearIn((i) => at.get(i) ?? -1));
+}
+
+/** The cover the Studio preview showed, moved onto the render's words (null when they read too differently). */
+export function coverOnWords(ref: CoverRef | null | undefined, words: { w: string }[]): CoverShot[] | null {
+  if (!ref?.words?.length || !ref.shots?.length || !words.length) return null;
+  const map = alignWords(ref.words, words.map((w) => w.w));
+  if (map.filter((x) => x >= 0).length / ref.words.length < 0.5) return null;
+  const out = mapCover(ref.shots, nearIn((i) => (i >= 0 && i < map.length ? map[i] : -1)));
+  return out.length ? out : null;
+}
+
 /** Word-by-word alignment (longest common subsequence on letters / digits): index in a → index in b, or -1. */
 export function alignWords(a: string[], b: string[]): number[] {
   const na = a.slice(0, 1500).map((w) => w.toLowerCase().replace(/[^\p{L}\p{N}]/gu, ""));
@@ -472,6 +533,8 @@ export function previewProps(o: {
   cta?: "bag" | "live" | null;
   /** pinned full-frame pictures of the ingredients the speaker names */
   shots?: PolishShot[];
+  /** "Suara sahaja": the pictures over the voice (timeline words) — no speaker on screen, so no face track */
+  cover?: CoverShot[];
 }) {
   const picks = clipPicks(o.seed, o.captionLook);
   const words = o.tl.words.map((w) => ({ w: w.w, t: w.t, e: w.e }));
@@ -479,7 +542,8 @@ export function previewProps(o: {
     fps: 30, durationInFrames: Math.max(1, Math.floor(o.tl.dur * 30)), video: o.video, words,
     captions: { on: o.captions, style: o.captionLook === "tiktok" ? "tiktok" : "pop", pos: o.captionPos, maxWords: 3 },
     accent: "#FFD93B", overlays: [], zooms: o.polish ? o.zooms : [], hook: o.hook ? { text: o.hook, ...(o.hookTo ? { to: o.hookTo } : {}) } : null,
-    sfx: false, style: "gempak", faces: o.faces ?? [],
+    sfx: false, style: "gempak", faces: o.cover?.length ? [] : o.faces ?? [],
+    ...(o.cover?.length ? { cover: o.cover.map((c) => ({ at: c.at, src: c.src, video: c.video, ...(c.from ? { from: c.from } : {}) })) } : {}),
     broll: (o.shots ?? []).filter((s) => s.candidates?.[0]).map((s) => ({ at: s.at, ...(s.to ? { to: s.to } : {}), src: s.candidates[0], layout: "full" as const, label: s.label, must: true })),
     facts: [], keywords: o.polish ? o.keywords : [],
     lottie: o.polish ? emojiLottie(o.keywords) : {}, progress: true, cuts: o.tl.cuts,

@@ -38,8 +38,15 @@ park.appendChild(media);
 
 // the headline layouts' B-roll clips: parked muted <video>s the composition adopts (by data-hf-src) while they're up
 const extra = new Map();
+// ("Suara sahaja": the cover's clips too — an own video starts at its shot's moment)
 function parkExtras(props) {
   const want = new Set(((props && props.headlines) || []).filter((h) => h.media && h.media.video && h.media.src).map((h) => h.media.src));
+  const from = new Map();
+  for (const c of (props && props.cover) || []) {
+    if (!c || !c.src || c.video === false) continue;
+    want.add(c.src);
+    if (!from.has(c.src) && c.from) from.set(c.src, c.from);
+  }
   for (const [src, el] of extra) if (!want.has(src)) { el.remove(); extra.delete(src); }
   for (const src of want) {
     if (extra.has(src)) continue;
@@ -51,6 +58,8 @@ function parkExtras(props) {
     v.playsInline = true;
     v.preload = "auto";
     v.autoplay = true;
+    const at = from.get(src);
+    if (at) v.addEventListener("loadedmetadata", () => { try { v.currentTime = Math.min(at, Math.max(0, (v.duration || at) - 1)); } catch (e) { /* not seekable */ } }, { once: true });
     v.src = src;
     extra.set(src, v);
     park.appendChild(v);

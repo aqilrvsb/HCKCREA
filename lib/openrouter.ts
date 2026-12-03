@@ -67,6 +67,8 @@ export type ChatUsageFeature =
   // CLIPPER: the caption polish (keywords / zooms / headlines) and the client's overlay instructions
   | "clipper_polish"
   | "clipper_overlay"
+  // CLIPPER "Suara sahaja": the stock searches for the pictures over the voice
+  | "clipper_cover"
   // Motion / CLIPPER-style: the director's edit plan (the call whose failure fails a client's video)
   | "motion_director";
 

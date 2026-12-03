@@ -7,13 +7,27 @@ import { fixTranscript } from "@/lib/motion-captions";
 import { orChat, withDeadline } from "@/lib/openrouter";
 import { HOOK_SOUND_COUNT } from "@/lib/motion-hook-sounds";
 import { clipPolish } from "@/lib/clipper-polish";
-import { alignWords, clipPicks, reusePolish, userCaptionFixes } from "@/lib/clipper-preview";
+import { alignWords, clipPicks, coverOnWords, reusePolish, userCaptionFixes, type CoverShot } from "@/lib/clipper-preview";
+import { coverShots } from "@/lib/clipper-cover";
 import { applySpelling, enrichHeadlines, fixPlanText, spellPairs, type HeadlinePlan } from "@/lib/motion-headline";
 import { overlayHeadlines } from "@/lib/clipper-overlay";
 import { ingredientShots, type IngredientShot } from "@/lib/motion-ingredients";
 import { alertAiDown } from "@/lib/ai-down-alert";
 
 type PlanWord = { i: number; w: string; t: number; e?: number };
+
+/** CLIPPER "🎙️ Suara sahaja": the pictures over the clip's voice — the ones the Studio preview showed (moved onto these
+ *  words), else made now. [] = the speaker shows (the choice is off, or nothing was found). */
+async function clipCover(input: EditInput | undefined, words: PlanWord[], deadline: number): Promise<CoverShot[]> {
+  const v = input?.clip?.visual;
+  if (!v || (v.mode !== "broll" && v.mode !== "own")) return [];
+  const shown = coverOnWords(v.cover, words);
+  if (shown?.length) return shown;
+  return coverShots({
+    words, mode: v.mode, own: v.own ?? [], roll: v.roll ?? 0, seed: input?.clip?.seed ?? 0,
+    title: input?.clip?.title ?? "", context: input?.clip?.topic || input?.clip?.title || "", deadline,
+  }).catch(() => []);
+}
 
 /** CLIPPER "captions" mode: the clip with its hook title and creator captions — no AI edit plan (no stickers,
  *  scenes or B-roll), so it renders fast and stays true to the source; "polish" adds keyword colours / emoji,
@@ -163,15 +177,16 @@ export async function POST(req: Request) {
   }
   // CLIPPER "captions" mode: no director — the clip, its hook and the captions
   if (input?.clip?.mode === "captions") {
-    const plan = await clipCaptionPlan(input, words, duration, t0 + 90_000);
+    const [plan, cover] = await Promise.all([clipCaptionPlan(input, words, duration, t0 + 90_000), clipCover(input, words, t0 + 90_000)]);
     const { data: cur } = await admin.from("history").select("metadata").eq("id", id).maybeSingle();
     await admin.from("history").update({
       metadata: { ...(cur?.metadata || {}), stage: "render", plan: { hook: plan.hook, words: words.length, director: plan.director, direction: plan.direction,
         keywords: plan.keywords.length, zooms: plan.zooms.length, ms: Date.now() - t0,
         // the overlays as rendered (layout : punch : picture or not) — admin can see the client's overlay choice landed
-        heads: plan.headlines.map((h) => `${h.kind}:${h.big}:${(h as { candidates?: string[] }).candidates?.[0] ? "pic" : "none"}`.slice(0, 60)) } },
+        heads: plan.headlines.map((h) => `${h.kind}:${h.big}:${(h as { candidates?: string[] }).candidates?.[0] ? "pic" : "none"}`.slice(0, 60)),
+        ...(input.clip?.visual && input.clip.visual.mode !== "speaker" ? { cover: `${input.clip.visual.mode}:${cover.length}` } : {}) } },
     }).eq("id", id);
-    return NextResponse.json({ ok: true, plan: { ...plan, fixes: [] } });
+    return NextResponse.json({ ok: true, plan: { ...plan, fixes: [], ...(cover.length ? { cover } : {}) } });
   }
   // Caption spelling fixes are returned even when the director fails, so the
   // captions-only fallback still reads in the video's language.
@@ -196,10 +211,12 @@ export async function POST(req: Request) {
         .eq("user_id", row.user_id).eq("tab", "motion").neq("id", id).order("created_at", { ascending: false }).limit(12);
       recent = (past ?? []).map((r: any) => directionSummary(r?.direction as ProDirection)).filter((x): x is string => !!x).slice(0, 5);
     }
+    const covering = clipCover(input, words, t0 + 120_000);
     const [rawPlan, fixes] = await withDeadline(t0 + PLAN_BUDGET_MS, () => Promise.all([
       directEdit({ words, duration, input, hasFace: b?.has_face !== false, pro, recent }),
       fixing,
     ]));
+    const cover = await covering;
     // the director wrote from the raw transcript: the fixer's corrections reach every text it shows too (its own
     // spelling check of those texts ran beside the picture searches, inside directEdit)
     const plan = fixes.length ? fixPlanText(rawPlan, words.map((w: { w: string }) => w.w), fixes) : rawPlan;
@@ -240,6 +257,7 @@ export async function POST(req: Request) {
             uploads: input?.productImages?.length ?? 0,
             director: plan.director ?? null, // which provider/model wrote the plan
             ...(plan.direction ? { direction: plan.direction } : {}), // the PRO finish it chose (HyperFrames)
+            ...(input?.clip?.visual && input.clip.visual.mode !== "speaker" ? { cover: `${input.clip.visual.mode}:${cover.length}` } : {}),
             // AI Auto: what the director chose for this video (admin monitor)
             ...(plan.look ? {
               look: plan.look, angle: plan.angle ?? null, hook_sound: plan.hookSound ?? null, music: plan.music ?? null,
@@ -250,7 +268,7 @@ export async function POST(req: Request) {
         },
       })
       .eq("id", id);
-    return NextResponse.json({ ok: true, plan: { ...plan, fixes } });
+    return NextResponse.json({ ok: true, plan: { ...plan, fixes, ...(cover.length ? { cover } : {}) } });
   } catch (e: any) {
     // No plan: Modal stops the video with an error and the credit comes back (no captions-only video, no GRSAI
     // stand-in — the owner's call, 2026-11-11); the admins hear about it on WhatsApp

@@ -13,7 +13,7 @@
 // An estimate is RESERVED at submit; settleMotionRow trues it up to
 // ceil(actual seconds) × rate on success, or refunds it on failure.
 
-import type { CaptionFix, PolishRef } from "@/lib/clipper-preview";
+import type { CaptionFix, CoverRef, OwnClip, PolishRef, VisualMode } from "@/lib/clipper-preview";
 import type { MotionLocks } from "./motion-manual";
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { createAdminClient } from "@/lib/supabase/admin";
@@ -220,6 +220,9 @@ export type EditInput = {
     /** the client's overlay choice (Studio): every headline in one layout and / or written with their instructions;
      *  `ready` = polish_ref.headlines already are those (the Studio preview made them) */
     overlay?: { style: "ai" | "over" | "split" | "pip"; note: string; ready: boolean };
+    /** "🎙️ Suara sahaja": other pictures over the clip's voice (lib/clipper-cover) — stock B-roll or the client's own videos;
+     *  `cover` = the shots the Studio preview showed (made on its words), else made by the plan */
+    visual?: { mode: VisualMode; own: OwnClip[]; roll: number; cover?: CoverRef };
   };
 };
 

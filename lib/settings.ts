@@ -303,11 +303,11 @@ export async function getCreditCosts() {
 }
 
 // Per-user project cap. Stored in app_settings as { value: N } so admins
-// can change it from /admin without a deploy. Default 4 if missing.
+// can change it from /admin without a deploy. Default 20 if missing (owner 2026-12-03: 20 for every user).
 export async function getProjectLimit(): Promise<number> {
   const v = await getSetting<any>("project_limit");
-  const n = Number(v?.value ?? v?.limit ?? 4);
-  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 4;
+  const n = Number(v?.value ?? v?.limit ?? 20);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 20;
 }
 
 // Seedance Fast — billed per second of video. Reads rate_seedance

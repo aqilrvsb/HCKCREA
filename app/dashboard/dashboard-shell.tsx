@@ -177,7 +177,7 @@ export default function DashboardShell({
   motionAllowed?: boolean;
 }) {
   const [projects, setProjects] = useState<Project[]>([]);
-  const [projectLimit, setProjectLimit] = useState(4);
+  const [projectLimit, setProjectLimit] = useState(20);
   const [projectsLoaded, setProjectsLoaded] = useState(false);
   const [view, setView] = useState<SidebarView>({ kind: "dashboard" });
   const [activeTab, setActiveTab] = useState<TabKey>("image");

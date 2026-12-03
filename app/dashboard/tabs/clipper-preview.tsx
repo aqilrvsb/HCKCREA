@@ -3,8 +3,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, Loader2, Pause, Play, RotateCcw, Upload, Volume2, VolumeX } from "lucide-react";
 import {
-  captionFixMap, clipFlash, clipKey, clipSeed, faceTrack, fixedText, hookTo, overlaySig, polishOnTimeline, previewFaces, previewProps, previewTimeline,
-  type OverlayStyle, type PWord, type PolishHeadline, type PolishKeyword, type PolishShot, type PolishZoom, type SrcFaces,
+  captionFixMap, clipFlash, clipKey, clipSeed, coverOnTimeline, coverSig, faceTrack, fixedText, hookTo, overlaySig, polishOnTimeline, previewFaces, previewProps, previewTimeline,
+  type CoverShot, type OverlayStyle, type OwnClip, type PWord, type PolishHeadline, type PolishKeyword, type PolishShot, type PolishZoom, type SrcFaces, type VisualMode,
 } from "@/lib/clipper-preview";
 import { uploadOwn } from "@/lib/upload-own";
 
@@ -34,6 +34,9 @@ export type PreviewSettings = {
   hookSec: 3 | 5 | 7;
   /** "Gaya overlay" + "Arahan overlay" (the headlines are made again for them) */
   overlayStyle: OverlayStyle; overlayNote: string;
+  /** "🎙️ Suara sahaja": the speaker on camera, or other pictures over the voice (stock B-roll / the client's own videos);
+   *  roll = "🔄 Tukar B-roll" presses */
+  visual: VisualMode; own: OwnClip[]; roll: number;
 };
 type Data = {
   key: string; words: PWord[]; aligned: boolean; keywords: PolishKeyword[]; zooms: PolishZoom[]; polished: boolean;
@@ -42,6 +45,8 @@ type Data = {
   /** pinned pictures of the ingredients the speaker names */
   shots: PolishShot[];
   faces: SrcFaces | null; faced: boolean;
+  /** "Suara sahaja": the pictures over the voice (clip words; null = none yet / not found), covered = asked already */
+  cover: CoverShot[] | null; covered: boolean;
 };
 type PState = { t: number; dur: number; playing: boolean; muted: boolean; ready: boolean; waiting: boolean };
 type Api = {
@@ -66,12 +71,16 @@ export default function ClipPreview({ jobId, mediaUrl, clips, auto, autoPicked, 
   // the client's overlay choice: its own headlines (made once per clip and choice)
   const osig = overlaySig(settings.overlayStyle, settings.overlayNote);
   const overlay = { style: settings.overlayStyle, note: settings.overlayNote, hook_sec: settings.hookSec };
-  const key = clip ? `${jobId}|${clipKey(clip.start, clip.end)}|${osig}` : "";
+  // the pictures over the voice: made once per clip and choice
+  const csig = coverSig(settings.visual, settings.own, settings.roll);
+  const visual = { mode: settings.visual, own: settings.own, roll: settings.roll };
+  const key = clip ? `${jobId}|${clipKey(clip.start, clip.end)}|${osig}|${csig}` : "";
 
   // the clip's words (fast), then its keyword polish (one AI call, kept for the render)
   const [data, setData] = useState<Data | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [polishing, setPolishing] = useState(false);
+  const [covering, setCovering] = useState(false);
   const busy = useRef<string | null>(null);
   useEffect(() => {
     if (!clip || !mediaUrl) return;
@@ -81,13 +90,14 @@ export default function ClipPreview({ jobId, mediaUrl, clips, auto, autoPicked, 
       try {
         const r = await fetch("/api/clipper/preview", {
           method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ job_id: jobId, start: clip.start, end: clip.end, title: clip.title, polish: false, overlay }),
+          body: JSON.stringify({ job_id: jobId, start: clip.start, end: clip.end, title: clip.title, polish: false, overlay, visual }),
         });
         const d = await r.json();
         if (off) return;
         if (!r.ok || !d?.ok) throw new Error(d?.error || "Pratonton gagal");
         setData({ key, words: d.words, aligned: !!d.aligned, keywords: d.keywords ?? [], zooms: d.zooms ?? [], polished: !!d.polished,
-          headlines: d.headlines ?? [], shots: d.shots ?? [], faces: d.faces ?? null, faced: !!d.faced });
+          headlines: d.headlines ?? [], shots: d.shots ?? [], faces: d.faces ?? null, faced: !!d.faced,
+          cover: Array.isArray(d.cover) ? d.cover : null, covered: !!d.covered });
       } catch (e: any) {
         if (!off) setErr(e?.message || "Pratonton gagal");
       }
@@ -99,16 +109,19 @@ export default function ClipPreview({ jobId, mediaUrl, clips, auto, autoPicked, 
     if (!clip || !data || data.key !== key) return;
     // the polish call also writes the required headlines: made for every clip, whatever the keyword setting
     const wantPolish = !data.polished;
-    const wantFaces = !data.faced;
-    const tag = `${key}|${wantPolish}|${wantFaces}`;
-    if ((!wantPolish && !wantFaces) || busy.current === tag) return;
+    // (no speaker on screen with "Suara sahaja": no face track)
+    const wantFaces = !data.faced && settings.visual === "speaker";
+    const wantCover = !!csig && !data.covered;
+    const tag = `${key}|${wantPolish}|${wantFaces}|${wantCover}`;
+    if ((!wantPolish && !wantFaces && !wantCover) || busy.current === tag) return;
     busy.current = tag;
     setPolishing(wantPolish);
+    setCovering(wantCover);
     (async () => {
       try {
         const r = await fetch("/api/clipper/preview", {
           method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ job_id: jobId, start: clip.start, end: clip.end, title: clip.title, polish: wantPolish, faces: wantFaces, overlay }),
+          body: JSON.stringify({ job_id: jobId, start: clip.start, end: clip.end, title: clip.title, polish: wantPolish, faces: wantFaces, overlay, visual, cover: wantCover }),
         });
         const d = await r.json();
         if (r.ok && d?.ok) {
@@ -118,11 +131,18 @@ export default function ClipPreview({ jobId, mediaUrl, clips, auto, autoPicked, 
             ...(wantPolish ? { keywords: d.keywords ?? [], zooms: d.zooms ?? [], headlines: d.headlines ?? [], shots: d.shots ?? [], polished: true,
               ...(Array.isArray(d.words) && d.words.length === cur.words.length ? { words: d.words } : {}) } : {}),
             ...(wantFaces ? { faces: d.faces ?? null, faced: true } : {}),
+            ...(wantCover ? { cover: Array.isArray(d.cover) ? d.cover : null, covered: true } : {}),
           } : cur));
+        } else if (wantCover) {
+          setData((cur) => (cur && cur.key === key ? { ...cur, covered: true } : cur));
         }
-      } catch { /* the preview stays without colours / faces */ } finally {
+      } catch {
+        // the preview stays without colours / faces (a cover that failed isn't asked again for this choice)
+        if (wantCover) setData((cur) => (cur && cur.key === key ? { ...cur, covered: true } : cur));
+      } finally {
         if (busy.current === tag) busy.current = null;
         setPolishing(false);
+        setCovering(false);
       }
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -151,16 +171,17 @@ export default function ClipPreview({ jobId, mediaUrl, clips, auto, autoPicked, 
       };
     }) : data.headlines;
     const pol = polishOnTimeline(tl, data.keywords, data.zooms, heads, data.shots);
+    const cover = settings.visual !== "speaker" && data.cover?.length ? coverOnTimeline(tl, data.cover) : undefined;
     const props = previewProps({
       video: "clip://preview", tl, seed: clipSeed(jobId, clip.start, clip.end), hook: settings.hookOn ? clip.hook : null, hookTo: hookTo(settings.hookSec),
       captions: settings.captions, captionLook: settings.captionLook, captionPos: settings.captionPos, polish: settings.polish,
       keywords: pol.keywords, zooms: pol.zooms, faces: previewFaces(data.faces, tl, settings.frame), headlines: pol.headlines, shots: pol.shots,
-      cta: settings.cta === "none" ? null : settings.cta,
+      cta: settings.cta === "none" ? null : settings.cta, cover,
     });
     const wmText = settings.wmText.replace(/[^\w@.\- ]/g, "").trim().slice(0, 40);
     return {
       props, src: mediaUrl, frame: settings.frame, segs: tl.segs, dur: tl.dur, flashAt: tl.flashAt, clipStart: clip.start,
-      track: faceTrack(data.faces, settings.frame),
+      track: cover ? null : faceTrack(data.faces, settings.frame),
       watermark: settings.wmImage ? { image: settings.wmImage } : wmText ? { text: wmText } : null, autoplay: true,
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -231,6 +252,16 @@ export default function ClipPreview({ jobId, mediaUrl, clips, auto, autoPicked, 
         {polishing && (
           <div className="absolute left-2 top-2 px-2 py-1 rounded-md text-[10px] font-bold text-white bg-black/60 inline-flex items-center gap-1">
             <Loader2 className="w-3 h-3 animate-spin" /> AI susun headline &amp; kata kunci…
+          </div>
+        )}
+        {covering && (
+          <div className="absolute left-2 px-2 py-1 rounded-md text-[10px] font-bold text-white bg-black/60 inline-flex items-center gap-1" style={{ top: polishing ? 34 : 8 }}>
+            <Loader2 className="w-3 h-3 animate-spin" /> {settings.visual === "own" ? "Susun video anda atas suara…" : "AI cari B-roll ikut ayat…"}
+          </div>
+        )}
+        {!covering && settings.visual !== "speaker" && data?.key === key && data.covered && !data.cover?.length && (
+          <div className="absolute inset-x-0 top-0 p-2 text-[10px] text-white bg-amber-600/85">
+            {settings.visual === "own" ? "Upload video anda dulu — pratonton tunjuk penutur." : "B-roll tak dijumpai untuk klip ini — tekan 🔄 Tukar B-roll, atau ia dicari lagi semasa jana."}
           </div>
         )}
       </div>

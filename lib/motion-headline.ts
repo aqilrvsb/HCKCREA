@@ -23,7 +23,7 @@ const KEPT = /^https:\/\/peninglab-content\.s3\.[a-z0-9-]+\.backblazeb2\.com\/mo
 /** A picked picture (or stock clip) copied to our storage: stock / web links expire (Pixabay's pictures in 24 h),
  *  rate-limit or block hotlinking, while a preview is kept for days — the panel loads the same in the preview and in
  *  the render. Fail-soft: the original link. */
-async function keepMedia(url: string, video = false): Promise<string> {
+export async function keepMedia(url: string, video = false): Promise<string> {
   if (/^https:\/\/peninglab-content\.s3\./.test(url)) return url;
   try {
     const r = await fetch(url, {

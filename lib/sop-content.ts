@@ -67,7 +67,7 @@ export const SOP_CONTENT: Record<string, SopPage> = {
           {
             title: "Step 3 — Buat New Project",
             description:
-              "Sidebar atas ada button '+ New project' (orange). Tekan → modal popup. Masukkan project name (e.g. 'Brand X Campaign Q1') → Create. Project baru muncul kat sidebar Projects list.\n\nLimit max 4 projects per akaun (badge '2/4' tunjuk current usage). Untuk lebih, perlu hubungi admin upgrade plan.",
+              "Sidebar atas ada button '+ New project' (orange). Tekan → modal popup. Masukkan project name (e.g. 'Brand X Campaign Q1') → Create. Project baru muncul kat sidebar Projects list.\n\nLimit max 20 projects (profile) per akaun (badge '2/20' tunjuk current usage). Untuk lebih, perlu hubungi admin.",
             tip:
               "Naming tip: pakai nama yang specific. 'Skincare-A-Aug-Campaign' lebih clear dari 'Project 5'.",
           },
@@ -79,7 +79,7 @@ export const SOP_CONTENT: Record<string, SopPage> = {
           {
             title: "Step 5 — Search Projects (kalau dah banyak)",
             description:
-              "Search bar kat atas sidebar — type nama project untuk filter. Useful bila dah ada 10+ projects (tapi limit 4 default, jadi rare).",
+              "Search bar kat atas sidebar — type nama project untuk filter. Useful bila dah ada 10+ projects (limit 20 per akaun).",
           },
           {
             title: "Step 6 — Project menu (3-dot)",
@@ -130,7 +130,7 @@ export const SOP_CONTENT: Record<string, SopPage> = {
           {
             title: "+ New project (orange button)",
             description:
-              "Create project baru. Badge '2/4' = current count vs max limit.",
+              "Create project baru. Badge '2/20' = current count vs max limit.",
           },
           {
             title: "Projects list (search + project rows)",

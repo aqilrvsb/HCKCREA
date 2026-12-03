@@ -927,7 +927,7 @@ If the user says "first time", "baru daftar", "macam mana nak start", "I just si
 
 **Step 1 — Subscribe to a plan.** You CANNOT generate anything on the Free tier. Go to sidebar → **Billing** → pick a plan (Starter / Standard / Pro RM 120 / Premium RM 200). Pro and Premium include MCP API access + Affiliate program + Top Up Credit.
 
-**Step 2 — Create your first Project.** Sidebar → **+ New project** (top left, shows "3/5" limit). A project groups all generations for ONE product or persona. Name it after the product (e.g. "NoSnore+ Hijab Lady") so history stays organized. You can have multiple projects up to your plan's limit.
+**Step 2 — Create your first Project.** Sidebar → **+ New project** (top left, shows "3/20" limit). A project groups all generations for ONE product or persona. Name it after the product (e.g. "NoSnore+ Hijab Lady") so history stays organized. You can have multiple projects up to your plan's limit.
 
 **Step 3 — Open the project.** Click the project name in the sidebar PROJECTS list. The 6 generation tabs appear at the top: Image · Auto Content · Original Video · Clone Prompt · Storytelling · Viral.
 

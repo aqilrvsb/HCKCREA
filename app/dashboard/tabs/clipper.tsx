@@ -13,7 +13,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Check, ChevronDown, Copy, Download, Flame, Link2, Loader2, Play, Plus, Radio, ScissorsLineDashed, Search, Square, Trash2, Upload, X } from "lucide-react";
 import ClipPreview, { ClipBrollEditor, ClipCaptionEditor, brollFixFor, type BrollFix, type CapFix } from "./clipper-preview";
-import { clipKey, overlayNoteOf, overlaySig, type OverlayStyle } from "@/lib/clipper-preview";
+import { MAX_OWN_CLIPS, clipKey, ownClipsOf, overlayNoteOf, overlaySig, type OverlayStyle, type OwnClip, type VisualMode } from "@/lib/clipper-preview";
+import { uploadOwn } from "@/lib/upload-own";
 import { LOCK_CAPTION_LOOKS } from "@/lib/motion-manual";
 import { uploadImage } from "@/lib/upload-image";
 import { withRetry } from "./motion-photo-picker";
@@ -186,6 +187,12 @@ export default function ClipperTab({ projectId }: { projectId?: string }) {
   const [overlayStyle, setOverlayStyle] = useState<OverlayStyle>("ai");
   const [overlayNote, setOverlayNote] = useState(""); // applied (the preview + render use it)
   const [noteDraft, setNoteDraft] = useState(""); // being typed
+  // "🎙️ Suara sahaja" (client request 2026-12-03): the clip's voice under other pictures — every post from one LIVE
+  // recording looks different (TikTok "unoriginal content"); roll = "🔄 Tukar B-roll" (another pick)
+  const [visual, setVisual] = useState<VisualMode>("speaker");
+  const [ownClips, setOwnClips] = useState<OwnClip[]>([]);
+  const [roll, setRoll] = useState(0);
+  const [ownBusy, setOwnBusy] = useState<number | null>(null); // upload %
   const [music, setMusic] = useState(false);
   const [sfx, setSfx] = useState(true);
   const [jumpcut, setJumpcut] = useState(true);
@@ -224,6 +231,8 @@ export default function ClipperTab({ projectId }: { projectId?: string }) {
         if (p.hookSec === 5 || p.hookSec === 7) setHookSec(p.hookSec);
         if (["over", "split", "pip"].includes(p.overlayStyle)) setOverlayStyle(p.overlayStyle);
         if (typeof p.overlayNote === "string") { setOverlayNote(overlayNoteOf(p.overlayNote)); setNoteDraft(overlayNoteOf(p.overlayNote)); }
+        if (p.visual === "broll" || p.visual === "own") setVisual(p.visual);
+        if (Array.isArray(p.ownClips)) setOwnClips(ownClipsOf(p.ownClips));
         if (typeof p.music === "boolean") setMusic(p.music);
         if (typeof p.sfx === "boolean") setSfx(p.sfx);
         if (typeof p.jumpcut === "boolean") setJumpcut(p.jumpcut);
@@ -239,8 +248,8 @@ export default function ClipperTab({ projectId }: { projectId?: string }) {
     fetch("/api/motion/rate").then((r) => r.json()).then((d) => setRate(Number(d?.rate) || null)).catch(() => undefined);
   }, []);
   useEffect(() => {
-    try { localStorage.setItem(PREFS_KEY, JSON.stringify({ frame, captions, captionLook, captionPos, hookOn, hookSec, overlayStyle, overlayNote, music, sfx, jumpcut, coldOpen, polish, wmText, wmImage, duration, styleMode, styleId })); } catch { /* private mode */ }
-  }, [frame, captions, captionLook, captionPos, hookOn, hookSec, overlayStyle, overlayNote, music, sfx, jumpcut, coldOpen, polish, wmText, wmImage, duration, styleMode, styleId]);
+    try { localStorage.setItem(PREFS_KEY, JSON.stringify({ frame, captions, captionLook, captionPos, hookOn, hookSec, overlayStyle, overlayNote, visual, ownClips, music, sfx, jumpcut, coldOpen, polish, wmText, wmImage, duration, styleMode, styleId })); } catch { /* private mode */ }
+  }, [frame, captions, captionLook, captionPos, hookOn, hookSec, overlayStyle, overlayNote, visual, ownClips, music, sfx, jumpcut, coldOpen, polish, wmText, wmImage, duration, styleMode, styleId]);
   const osig = overlaySig(overlayStyle, overlayNote);
   const overlay = { style: overlayStyle, note: overlayNote, hook_sec: hookSec };
 
@@ -459,6 +468,7 @@ export default function ClipperTab({ projectId }: { projectId?: string }) {
     if (!selClips.length) return setJobMsg({ err: true, text: "Tick sekurang-kurangnya satu klip." });
     if (selClips.length > MAX_RENDER) return setJobMsg({ err: true, text: `Maksimum ${MAX_RENDER} klip sekali jana.` });
     if (styleMode === "one" && !styleId) return setJobMsg({ err: true, text: "Pilih satu style dulu (atau 🎲 Rawak)." });
+    if (visual === "own" && !ownClips.length) return setJobMsg({ err: true, text: "Upload sekurang-kurangnya satu video anda untuk 🎞️ Suara + video saya." });
     setRendering(true);
     try {
       const r = await fetch("/api/clipper/render", {
@@ -480,6 +490,7 @@ export default function ClipperTab({ projectId }: { projectId?: string }) {
           })),
           settings: { mode, style_mode: styleMode, ...(styleMode === "one" ? { style_id: styleId } : {}),
             frame, captions, captionLook, captionPos, hook: hookOn, hook_sec: hookSec, overlay_style: overlayStyle, overlay_note: overlayNote,
+            ...(visual !== "speaker" ? { visual: { mode: visual, own: ownClips, roll } } : {}),
             music, sfx, jumpcut, coldOpen, polish, cta, auto_editor: autoEditor, watermark: { text: wmText.trim() || undefined, image: wmImage || undefined } },
         }),
       });
@@ -529,6 +540,37 @@ export default function ClipperTab({ projectId }: { projectId?: string }) {
       setError(e?.message || "ZIP gagal");
     } finally {
       setZipping(null);
+    }
+  }
+
+  // "Suara + video saya": the client's own videos (each measured here, then kept on our storage)
+  async function addOwnClips(files: File[]) {
+    const room = MAX_OWN_CLIPS - ownClips.length;
+    if (room <= 0) return setJobMsg({ err: true, text: `Maksimum ${MAX_OWN_CLIPS} video.` });
+    const got: OwnClip[] = [];
+    try {
+      for (const f of files.slice(0, room)) {
+        if (!/^video\//.test(f.type) && !/\.(mp4|mov|m4v|webm)$/i.test(f.name)) throw new Error("Pilih fail video (MP4 / MOV / WEBM).");
+        const dur = await new Promise<number>((res) => {
+          const v = document.createElement("video");
+          const u = URL.createObjectURL(f);
+          const done = (n: number) => { URL.revokeObjectURL(u); res(n); };
+          v.preload = "metadata";
+          v.onloadedmetadata = () => done(Number.isFinite(v.duration) ? v.duration : 0);
+          v.onerror = () => done(0);
+          setTimeout(() => done(0), 8000);
+          v.src = u;
+        });
+        if (dur && dur < 2) throw new Error(`"${f.name}" terlalu pendek (minimum 2 saat).`);
+        setOwnBusy(0);
+        const r = await uploadOwn(f, (n) => setOwnBusy(n), "clipper");
+        got.push({ url: r.url, dur: Math.round((dur || 10) * 10) / 10 });
+      }
+    } catch (e: any) {
+      setJobMsg({ err: true, text: e?.message || "Upload video gagal" });
+    } finally {
+      setOwnBusy(null);
+      if (got.length) { setOwnClips((cur) => ownClipsOf([...cur, ...got])); setVisual("own"); }
     }
   }
 
@@ -845,7 +887,7 @@ export default function ClipperTab({ projectId }: { projectId?: string }) {
                     <div className="lg:order-2 lg:sticky lg:top-4">
                       <ClipPreview jobId={job.id} mediaUrl={job.analysis?.media_url} clips={clips} auto={pickSet.size ? Math.min(...pickSet) : 0} autoPicked={pickSet.size > 0}
                         focus={(() => { const o = brollOpen?.startsWith(`${job.id}:`) ? brollOpen : capOpen?.startsWith(`${job.id}:`) ? capOpen : null; return o ? Number(o.split(":")[1]) : null; })()}
-                        settings={{ frame, captions, captionLook, captionPos, hookOn, jumpcut, coldOpen, polish, wmText, wmImage, cta, hookSec, overlayStyle, overlayNote }} theme={THEME} />
+                        settings={{ frame, captions, captionLook, captionPos, hookOn, jumpcut, coldOpen, polish, wmText, wmImage, cta, hookSec, overlayStyle, overlayNote, visual, own: ownClips, roll }} theme={THEME} />
                     </div>
                     <div className="lg:order-1 space-y-4 min-w-0">
                       <div>
@@ -934,6 +976,44 @@ export default function ClipperTab({ projectId }: { projectId?: string }) {
                         </div>
                       </div>
     
+                      <div>
+                        <label className={label}>Visual klip (elak &quot;unoriginal content&quot;)</label>
+                        <div className="flex flex-wrap gap-1.5">
+                          <Chip active={visual === "speaker"} onClick={() => setVisual("speaker")} title="Penutur di skrin, macam biasa">🎥 Muka penutur</Chip>
+                          <Chip active={visual === "broll"} onClick={() => setVisual("broll")} title="Suara dari klip; video stok yang ikut setiap ayat main penuh skrin — setiap klip nampak lain walaupun dari rakaman yang sama">🎙️ Suara + B-roll AI</Chip>
+                          <Chip active={visual === "own"} onClick={() => setVisual("own")} title="Suara dari klip; video anda sendiri (produk, aktiviti) dipotong & disusun atas suara — setiap klip ambil bahagian berbeza">🎞️ Suara + video saya</Chip>
+                          {visual !== "speaker" && (
+                            <button type="button" onClick={() => setRoll((r) => r + 1)} title="Pilih B-roll / bahagian video lain untuk semua klip"
+                              className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold" style={{ border: "1px solid var(--color-border)" }}>🔄 Tukar B-roll</button>
+                          )}
+                        </div>
+                        {visual === "own" && (
+                          <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                            {ownClips.map((o, i) => (
+                              <span key={o.url} className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-bold" style={{ border: "1px solid var(--color-border)" }}>
+                                🎞️ Video {i + 1} · {Math.round(o.dur)}s
+                                <button type="button" aria-label={`Buang video ${i + 1}`} onClick={() => setOwnClips((cur) => cur.filter((x) => x.url !== o.url))}>
+                                  <X className="w-3.5 h-3.5 text-[var(--color-text-muted)]" />
+                                </button>
+                              </span>
+                            ))}
+                            {ownClips.length < MAX_OWN_CLIPS && (
+                              <label className="relative px-2.5 py-1.5 rounded-lg text-[11px] font-extrabold cursor-pointer inline-flex items-center gap-1.5" style={ownClips.length ? off : on}>
+                                {ownBusy !== null ? <><Loader2 className="w-3.5 h-3.5 animate-spin" />{ownBusy}%</> : <><Upload className="w-3.5 h-3.5" />Upload video</>}
+                                <input type="file" accept="video/mp4,video/quicktime,video/webm,.mp4,.mov,.m4v,.webm" multiple disabled={ownBusy !== null}
+                                  className="absolute inset-0 opacity-0 cursor-pointer" aria-label="Upload video sendiri"
+                                  onChange={(e) => { void addOwnClips(Array.from(e.target.files ?? [])); e.target.value = ""; }} />
+                              </label>
+                            )}
+                          </div>
+                        )}
+                        <p className="text-[10px] leading-snug text-[var(--color-text-muted)] mt-1">
+                          {visual === "broll" ? "Suara kekal dari klip; AI pilih video stok ikut setiap ayat (tukar setiap 2–4 saat). Caption, hook, headline & CTA kekal."
+                            : visual === "own" ? `Suara kekal dari klip; video anda (maks ${MAX_OWN_CLIPS}, setiap satu sampai 200MB) dipotong ikut ayat. Setiap klip & setiap 🔄 ambil bahagian berbeza.`
+                            : "Untuk post banyak klip dari rakaman LIVE yang sama: pilih 🎙️ supaya setiap video nampak berbeza."}
+                        </p>
+                      </div>
+
                       <div>
                         <label className={label}>Gaya overlay (headline + B-roll)</label>
                         <div className="flex flex-wrap gap-1.5">

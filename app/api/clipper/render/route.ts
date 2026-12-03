@@ -7,7 +7,8 @@ import { costFor, motionStart, newPlanToken, round2, siteUrl, type EditInput } f
 import { LOCK_CAPTION_LOOKS, type LockCaptionLook, type MotionLocks } from "@/lib/motion-manual";
 import { CLIPPER_JOB_TAB, CLIPPER_TAB, MAX_RENDER_CLIPS, clipContext, clipperYoutubeAuth, type ClipperAnalysis } from "@/lib/clipper";
 import {
-  clipFlash, clipKey, clipSeed, hookSecOf, hookTo, overlayNoteOf, overlaySig, overlayStyleOf, previewWords, type PolishRef, type TLine,
+  clipFlash, clipKey, clipSeed, coverSig, hookSecOf, hookTo, overlayNoteOf, overlaySig, overlayStyleOf, ownClipsOf, previewWords, rollOf, visualModeOf,
+  type CoverRef, type PolishRef, type TLine,
 } from "@/lib/clipper-preview";
 import { HEADLINE_VERSION } from "@/lib/motion-headline";
 import { vgcStyle, vgcVault } from "@/lib/vgc-styles";
@@ -92,6 +93,13 @@ export async function POST(req: Request) {
   const overlayStyle = overlayStyleOf(s.overlay_style);
   const overlayNote = overlayNoteOf(s.overlay_note);
   const osig = overlaySig(overlayStyle, overlayNote);
+  // "🎙️ Suara sahaja" (Studio): other pictures over the voice — stock B-roll, or the client's own videos
+  const visualMode = visualModeOf(s.visual?.mode);
+  const ownClips = ownClipsOf(s.visual?.own);
+  const roll = rollOf(s.visual?.roll);
+  if (visualMode === "own" && !ownClips.length) return NextResponse.json({ error: "Upload sekurang-kurangnya satu video anda untuk \"Suara + video saya\"." }, { status: 400 });
+  const csig = coverSig(visualMode, ownClips, roll);
+  const covers = ((job as any).metadata?.preview_covers ?? {}) as Record<string, Record<string, CoverRef>>;
   const music = s.music === true;
   const sfx = s.sfx !== false;
   const jumpcut = s.jumpcut !== false; // long pauses inside the clip shortened
@@ -226,6 +234,11 @@ export async function POST(req: Request) {
         ...(clipContext(a, c.start, c.end) ? { topic: clipContext(a, c.start, c.end) } : {}),
         ...(hookOn && hookSec ? { hook_sec: hookSec } : {}),
         ...(osig ? { overlay: { style: overlayStyle, note: overlayNote, ready: !!variant?.headlines?.length } } : {}),
+        // the pictures over the voice the Studio preview showed (else the plan makes them)
+        ...(csig ? { visual: { mode: visualMode, own: ownClips, roll, ...((): { cover?: CoverRef } => {
+          const cv = covers[clipKey(c.start, c.end)]?.[csig];
+          return cv?.shots?.length && cv.words?.length ? { cover: { words: cv.words, shots: cv.shots.slice(0, 60), at: cv.at } } : {};
+        })() } } : {}),
         ...(ref?.words?.length ? { polish_ref: { words: ref.words, keywords: ref.keywords ?? [], zooms: ref.zooms ?? [],
           ...(variant?.headlines?.length ? { headlines: variant.headlines }
             : Array.isArray(ref.headlines) && fresh ? { headlines: ref.headlines } : {}),
@@ -250,7 +263,7 @@ export async function POST(req: Request) {
         feature: "motion-edit", model: "clipper", stage: "queued", rate, reserved: estimate, input, plan_token: planToken, aspectRatio: "9:16",
         renderer: "hyperframes",
         clipper: { job_id: job.id, start: c.start, end: c.end, title: c.title, hook: c.hook, mode, frame, source_title: a.title ?? null,
-          ...(osig ? { overlay: osig } : {}), ...(hookOn && hookSec ? { hook_sec: hookSec } : {}),
+          ...(osig ? { overlay: osig } : {}), ...(hookOn && hookSec ? { hook_sec: hookSec } : {}), ...(csig ? { visual: visualMode } : {}),
           ...(style ? { style: style.name, style_id: style.id } : {}) },
       },
     }).select("id").single();
@@ -302,6 +315,8 @@ export async function POST(req: Request) {
         ...((): { words?: { w: string; t: number; e: number }[] } => { const w = clipWords(c.start, c.end); return w ? { words: w } : {}; })(),
         // who speaks when inside this clip (clip seconds) — the camera cuts on speaker turns
         turns: turnsIn(a.turns, c.start, c.end),
+        // "Suara sahaja": no face track (the speaker is covered)
+        ...(csig ? { visual: { mode: visualMode } } : {}),
         ...(wmText || wmImage ? { watermark: { ...(wmText ? { text: wmText } : {}), ...(wmImage ? { image: wmImage } : {}) } } : {}),
       },
     });

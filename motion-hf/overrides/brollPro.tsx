@@ -6,7 +6,7 @@
 //         so the card never covers the face; when that band is too small the
 //         cutaway is shown full-screen instead (see fitPip).
 import React from 'react';
-import { AbsoluteFill, Easing, Img, OffthreadVideo, interpolate, useCurrentFrame, useVideoConfig } from 'remotion';
+import { AbsoluteFill, Easing, Img, OffthreadVideo, Sequence, interpolate, useCurrentFrame, useVideoConfig } from 'remotion';
 import { TransitionSeries, linearTiming, type TransitionPresentation } from '@remotion/transitions';
 import { clockWipe } from '@remotion/transitions/clock-wipe';
 import { iris } from '@remotion/transitions/iris';
@@ -177,6 +177,51 @@ const Label: React.FC<{ text: string; f: number }> = ({ text, f }) => (
     <div style={{ background: '#FFD93B', color: '#111', fontFamily: F.black, fontSize: fitSize(text, 64, 900, 1, 0.66), padding: '6px 26px',
       boxShadow: '8px 10px 0 rgba(0,0,0,0.4)', transform: 'rotate(-2deg)' }}>{text}</div>
   </div>
+);
+
+// ── "Suara sahaja" (CLIPPER): full-frame pictures over the voice, back to back — the speaker never shows ──
+export type PlacedCover = { s: number; e: number; src: string; video: boolean; k: number; from?: number };
+
+/** One cover shot (local frame 0 = its cut): a punch-in and a soft flash on the cut, then a slow push and drift;
+ *  a photo floats over a blurred copy of itself that drifts the other way (parallax). */
+const CoverShotView: React.FC<{ c: PlacedCover }> = ({ c }) => {
+  const f = useCurrentFrame();
+  const len = Math.max(1, c.e - c.s);
+  const punch = c.k > 0 ? interpolate(f, [0, 7], [1.1, 1], { ...clamp, easing: Easing.out(Easing.cubic) }) : 1;
+  const push = interpolate(f, [0, len], [1.0, 1.08], clamp);
+  const dir = c.k % 2 ? 1 : -1;
+  const pan = interpolate(f, [0, len], [-14 * dir, 14 * dir], clamp);
+  const flash = c.k > 0 ? interpolate(f, [0, 4], [0.26, 0], clamp) : 0;
+  return (
+    <AbsoluteFill style={{ background: '#000' }}>
+      {c.video ? (
+        <AbsoluteFill style={{ transform: `scale(${(punch * push).toFixed(4)}) translateX(${pan.toFixed(1)}px)` }}>
+          <OffthreadVideo src={c.src} muted toneMapped={false} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+        </AbsoluteFill>
+      ) : (
+        <>
+          <AbsoluteFill style={{ transform: `scale(1.3) translateX(${(-pan * 0.6).toFixed(1)}px)`, filter: 'blur(26px) brightness(0.72)' }}>
+            <Img src={c.src} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+          </AbsoluteFill>
+          <AbsoluteFill style={{ alignItems: 'center', justifyContent: 'center', transform: `scale(${(punch * push).toFixed(4)}) translateX(${(pan * 1.5).toFixed(1)}px)` }}>
+            <Img src={c.src} style={{ width: '100%', maxHeight: '84%', objectFit: 'contain', boxShadow: '0 30px 80px rgba(0,0,0,0.45)' }} />
+          </AbsoluteFill>
+        </>
+      )}
+      {flash > 0.01 && <AbsoluteFill style={{ background: '#fff', opacity: flash }} />}
+    </AbsoluteFill>
+  );
+};
+
+/** The cover shots, each in its own window (call inside the camera layer, over the speaker's video). */
+export const CoverLayer: React.FC<{ items: PlacedCover[] }> = ({ items }) => (
+  <>
+    {items.map((c) => (
+      <Sequence key={`cv${c.k}`} from={c.s} durationInFrames={Math.max(1, c.e - c.s)}>
+        <CoverShotView c={c} />
+      </Sequence>
+    ))}
+  </>
 );
 
 /** Picture-in-picture cards (call above the speaker, under the stickers). */

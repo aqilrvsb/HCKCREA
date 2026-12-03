@@ -7,11 +7,14 @@ import { getMotionConfig } from "@/lib/motion";
 import { HEADLINE_VERSION, applySpelling, enrichHeadlines, fixHeadlineWords, spellPairs, type HeadlinePlan } from "@/lib/motion-headline";
 import { fixTranscript } from "@/lib/motion-captions";
 import { ingredientShots } from "@/lib/motion-ingredients";
-import { clipKey, previewWords, type PolishHeadline, type PolishRef, type SrcFaces, type TLine } from "@/lib/clipper-preview";
+import { clipKey, clipSeed, previewWords, type PolishHeadline, type PolishRef, type SrcFaces, type TLine } from "@/lib/clipper-preview";
+import { coverShots, coverSig, ownClipsOf, rollOf, visualModeOf, type CoverRef } from "@/lib/clipper-cover";
 import { clipContext } from "@/lib/clipper";
 import { hookSecOf, overlayHeadlines, overlayNoteOf, overlaySig, overlayStyleOf, styleHeadlines } from "@/lib/clipper-overlay";
 
-// POST /api/clipper/preview { job_id, start, end, title?, polish?, faces?, overlay?: { style, note, hook_sec } } — the Studio's live preview of one clip:
+// POST /api/clipper/preview { job_id, start, end, title?, polish?, faces?, overlay?: { style, note, hook_sec },
+//   visual?: { mode, own, roll }, cover? } — the Studio's live preview of one clip (with `cover`, the "Suara sahaja"
+//   pictures over the voice are made once per clip and choice, kept on the row for the render):
 // its words (from the analysis transcript, clip seconds); with polish, the keyword colours / emoji / zooms (one
 // quick AI call per clip, kept on the analysis row — the render reuses it, so the clip comes out the way the
 // preview showed it); with faces, the speaker's face 4× a second (Modal clip_faces — the preview keeps captions
@@ -29,6 +32,8 @@ const POLISHING = new Map<string, Promise<Polished>>();
 // the overlay variants being made (job|clip|style|note)
 type Variant = { headlines: PolishHeadline[]; at: number };
 const VARIANTS = new Map<string, Promise<Variant | undefined>>();
+// the "Suara sahaja" covers being made (job|clip|choice)
+const COVERS = new Map<string, Promise<CoverRef | undefined>>();
 
 async function transcript(url: string): Promise<TLine[] | null> {
   const hit = TRANSCRIPTS.get(url);
@@ -140,11 +145,48 @@ export async function POST(req: Request) {
       VARIANTS.set(vkey, variantP);
     }
   }
-  const [polished, newFx, made] = await Promise.all([
+  // "🎙️ Suara sahaja": the pictures over the voice — made once per clip and choice ("🔄" = another roll), kept on the row
+  const vmode = visualModeOf(b?.visual?.mode);
+  const own = ownClipsOf(b?.visual?.own);
+  const csig = coverSig(vmode, own, rollOf(b?.visual?.roll));
+  const coverAll = ((meta.preview_covers ?? {})[key] ?? {}) as Record<string, CoverRef>;
+  let coverRef: CoverRef | undefined = csig && coverAll[csig]?.words?.length === words.length ? coverAll[csig] : undefined;
+  let coverP: Promise<CoverRef | undefined> | undefined;
+  if (csig && !coverRef && b?.cover && words.length >= 3 && (vmode !== "own" || own.length)) {
+    const ckey = `${pkey}|${csig}`;
+    coverP = COVERS.get(ckey);
+    if (!coverP) {
+      const fx0 = new Map(refFits && Array.isArray(ref!.fixes) ? ref!.fixes : []);
+      coverP = coverShots({
+        words: words.map((w, i) => ({ ...w, w: fx0.has(i) ? String(fx0.get(i)) : w.w })), mode: vmode, own, roll: rollOf(b?.visual?.roll),
+        seed: clipSeed(jobId, start, end), title: String(b?.title ?? "").replace(/\s+/g, " ").trim().slice(0, 90), context, deadline: Date.now() + 80_000,
+      }).then((shots) => (shots.length ? { words: words.map((w) => w.w), shots, at: Date.now() } : undefined))
+        .catch(() => undefined).finally(() => COVERS.delete(ckey));
+      COVERS.set(ckey, coverP);
+    }
+  }
+  const [polished, newFx, made, madeCover] = await Promise.all([
     polishing ?? Promise.resolve(undefined),
     b?.faces && !fx && mediaUrl.startsWith("https://") ? sourceFaces(mediaUrl, start, end) : Promise.resolve(undefined),
     variantP ?? Promise.resolve(undefined),
+    coverP ?? Promise.resolve(undefined),
   ]);
+  if (madeCover) {
+    coverRef = madeCover;
+    // kept per clip (the newest 6 choices), merged into the row's latest metadata (≤ 3 tries, like the variants)
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const { data: cur } = await admin.from("history").select("metadata").eq("id", jobId).maybeSingle();
+      const m = (cur?.metadata as any) ?? {};
+      const mine = ((m.preview_covers ?? {})[key] ?? {}) as Record<string, CoverRef>;
+      if (mine[csig]?.at === madeCover.at) break;
+      if (attempt > 0) await new Promise((res) => setTimeout(res, 150 + Math.random() * 350));
+      const kept = Object.fromEntries(Object.entries({ ...mine, [csig]: madeCover }).sort((x, y) => (y[1].at ?? 0) - (x[1].at ?? 0)).slice(0, 6));
+      const all = Object.fromEntries(Object.entries({ ...(m.preview_covers ?? {}), [key]: kept })
+        .sort((x, y) => Math.max(0, ...Object.values(y[1] as Record<string, CoverRef>).map((c) => c.at ?? 0)) - Math.max(0, ...Object.values(x[1] as Record<string, CoverRef>).map((c) => c.at ?? 0)))
+        .slice(0, 30));
+      await admin.from("history").update({ metadata: { ...m, preview_covers: all } }).eq("id", jobId);
+    }
+  }
   let newRef = polished;
   if (newRef || newFx) {
     // kept on the analysis row (the newest 40 clips) — read fresh so a parallel preview isn't lost
@@ -202,5 +244,7 @@ export async function POST(req: Request) {
     // with a choice the client made, "polished" waits for its headlines too (the Studio then asks with polish)
     polished: !!fits && (!sig || !!variant || !!b?.polish),
     faces: fx ? { w: fx.w, h: fx.h, faces: fx.faces } : null, faced: !!fx,
+    // "Suara sahaja": the shots on the clip's words (null = none yet); `covered` = nothing more to make for this choice
+    cover: coverRef ? coverRef.shots : null, covered: !csig || !!coverRef || (!!b?.cover && !coverP),
   });
 }

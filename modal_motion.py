@@ -1339,6 +1339,85 @@ def _fetch_broll(items: list, d: Path, srv: _Serve, p: dict = None) -> tuple:
     return out, info
 
 
+def _fetch_cover(items: list, words: list, dur: float, d: Path, srv: _Serve) -> list:
+    """CLIPPER "Suara sahaja" (lib/clipper-cover.ts): the pictures that play full-frame over the voice. Every shot's clip is
+    cut to its window (from its `from` second, looped when shorter; 1080×1920, muted), a photo is fetched as it is. A shot
+    whose media fails borrows its neighbour's; none at all → [] (the clip then shows the speaker, as before)."""
+    from concurrent.futures import ThreadPoolExecutor
+    shots = []
+    for it in items[:60]:
+        if not isinstance(it, dict) or not str(it.get("src") or "").startswith("https://"):
+            continue
+        s = 0.0 if not shots else _cue_sec(it.get("at"), words, -1.0)
+        if s < 0 or s >= dur - 0.6 or (shots and s - shots[-1]["s"] < 0.9):
+            continue
+        shots.append({"s": s, "at": it.get("at") if shots else "w0", "src": str(it["src"]), "video": it.get("video") is not False,
+                      "from": max(0.0, float(it.get("from") or 0))})
+    if not shots:
+        return []
+    for i, sh in enumerate(shots):
+        sh["len"] = max(0.5, (shots[i + 1]["s"] if i + 1 < len(shots) else dur) - sh["s"])
+    kinds = {}
+    for sh in shots:
+        kinds.setdefault(sh["src"], sh["video"])
+
+    def dl(arg):
+        i, url = arg
+        try:
+            if kinds[url]:
+                f = _download(url, d / f"cov_src{i}", 400 * 1024 * 1024)
+                return url, (f, _probe(f)["duration"])
+            got = _fetch_image(url, d / f"cov_img{i}.jpg")
+            return url, (got, 0.0) if got else None
+        except Exception as e:  # noqa: BLE001
+            print("cover download failed:", url[:90], str(e)[:160], flush=True)
+            return url, None
+
+    with ThreadPoolExecutor(6) as ex:
+        files = dict(ex.map(dl, list(enumerate(kinds))))
+    # a shot whose media didn't come joins the shot before it (that one runs longer); the first keeps frame 0
+    kept = [sh for sh in shots if files.get(sh["src"])]
+    if not kept:
+        return []
+    kept[0] = {**kept[0], "s": 0.0, "at": "w0"}
+    shots = kept
+    for i, sh in enumerate(shots):
+        sh["len"] = max(0.5, (shots[i + 1]["s"] if i + 1 < len(shots) else dur) - sh["s"])
+
+    def cut(arg):
+        k, sh = arg
+        got = files.get(sh["src"])
+        if not got:
+            return None
+        f, fdur = got
+        if not sh["video"]:
+            return {"at": sh["at"], "src": srv.url(f), "video": False}
+        start = sh["from"] if fdur and sh["from"] < fdur - 1.0 else 0.0
+        out = d / f"cover_{k}.mp4"
+        try:
+            _run(["ffmpeg", "-v", "error", "-y", "-stream_loop", "-1", "-ss", f"{start:.2f}", "-i", str(f), "-t", f"{sh['len'] + 0.4:.2f}", "-an",
+                  "-vf", "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,fps=30",
+                  "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p", str(out)], "cover clip", 300)
+        except Exception as e:  # noqa: BLE001
+            print("cover cut failed:", str(e)[:200], flush=True)
+            return None
+        return {"at": sh["at"], "src": srv.url(out), "video": True} if out.exists() and out.stat().st_size > 2000 else None
+
+    with ThreadPoolExecutor(6) as ex:
+        res = list(ex.map(cut, list(enumerate(shots))))
+    ok = [r for r in res if r]
+    if not ok:
+        return []
+    out = []
+    for k, r in enumerate(res):
+        if r is None:
+            # a failed shot: the previous good one (or the next) carries on — a fresh file per window so its clip restarts
+            near = next((res[j] for j in list(range(k - 1, -1, -1)) + list(range(k + 1, len(res))) if res[j]), ok[0])
+            r = {**near, "at": shots[k]["at"]}
+        out.append(r)
+    return out
+
+
 def _sticker_webm(src: Path, out: Path, seconds: float = 6.0, box: int = 360) -> bool:
     """An animated GIF / WebP sticker → a VP9 + alpha WebM at 30 fps, looped to `seconds`, centred in a box² canvas.
     HyperFrames renders video frame by frame (a browser plays a GIF on its own clock, so chunks would disagree);
@@ -2369,8 +2448,10 @@ def _edit_direct(p: dict, d: Path, srv: _Serve, st: dict) -> dict:
         gthread.start()
 
     _progress("faces", 20)
+    # CLIPPER "Suara sahaja": other pictures cover the speaker — no face on screen to keep text clear of
+    voice_only = (((p.get("clip") or {}).get("visual") or {}).get("mode") in ("broll", "own")) if p.get("flow") == "clip" else False
     try:
-        faces = _faces(vid)
+        faces = [] if voice_only else _faces(vid)
     except Exception as e:  # noqa: BLE001
         print("face track failed:", str(e)[:200])
         faces = []
@@ -2477,7 +2558,8 @@ def _edit_finish(p: dict, d: Path, srv: _Serve, st: dict) -> dict:
 
     # speaker cut-out (HyperFrames Pro): the GPU matte runs while the B-roll, stickers and music are fetched
     matte_call, matte_win = None, []
-    if str(p.get("renderer") or "") == "hyperframes" and isinstance(plan.get("direction"), dict):
+    # (none with "Suara sahaja": the speaker is covered)
+    if str(p.get("renderer") or "") == "hyperframes" and isinstance(plan.get("direction"), dict) and not plan.get("cover"):
         try:
             matte_win = _matte_plan(plan["direction"], words, dur)
             if matte_win:
@@ -2514,6 +2596,17 @@ def _edit_finish(p: dict, d: Path, srv: _Serve, st: dict) -> dict:
         "cta": plan.get("cta"), "lottie": lottie, "progress": style == "gempak",
         "cuts": cut_marks, **({"hookSfx": hook_sfx} if hook_sfx is not None else {}),
     }
+    # CLIPPER "Suara sahaja": the pictures over the voice (the speaker's video stays underneath for its sound)
+    cover = []
+    if plan.get("cover"):
+        try:
+            cover = _fetch_cover(plan.get("cover") or [], words, dur, d, srv)
+        except Exception as e:  # noqa: BLE001
+            print("cover failed:", str(e)[:200], flush=True)
+        if cover:
+            props["cover"] = cover
+            props["faces"] = []
+        print(f"cover: {len(cover)} of {len(plan.get('cover') or [])} shots", flush=True)
     # the REQUIRED headline layouts (over the speaker / a split panel / the speaker docked), with their B-roll
     try:
         heads = _fetch_headlines(plan.get("headlines") or [], d, srv)
@@ -2612,7 +2705,7 @@ def _edit_finish(p: dict, d: Path, srv: _Serve, st: dict) -> dict:
     # (No post-render tape patching: the guideline check only reports.)
     return {"out": out, "duration": dur, "poster_at": min(1.5, dur / 3),
             "debug": {"words": len(words), "overlays": len(props["overlays"]), "broll": len(broll), "facts": len(props["facts"]),
-                      "faces": len(faces), "jumpcut": cut, "plan_fallback": plan_fallback, "qa": qa, "render": rinfo,
+                      "faces": len(faces), "cover": len(cover), "jumpcut": cut, "plan_fallback": plan_fallback, "qa": qa, "render": rinfo,
                       "caption_fixes": fixed, "stickers": stickers, "broll_clips": broll_guard.get("clips", 0) if broll_guard else 0,
                       **({"guard": guard_dbg} if guard_dbg else {})}}
 
