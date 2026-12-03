@@ -416,6 +416,7 @@ export async function motionStart(payload: Record<string, any>): Promise<{ ok: t
       const j = await r.json().catch(() => ({}));
       if (r.ok && j?.ok && j?.call_id) {
         const callId = String(j.call_id);
+        await keepStartPayload(payload).catch(() => undefined);
         return { ok: true, callId: acc.id === MAIN_ACCOUNT ? callId : `${callId}@${acc.id}` };
       }
       lastErr = j?.error || `Modal HTTP ${r.status}`;
@@ -424,6 +425,59 @@ export async function motionStart(payload: Record<string, any>): Promise<{ ok: t
     }
   }
   return { ok: false, error: lastErr };
+}
+
+/** The job's start request, kept on its History row (without the account secret / YouTube login) so a job the AI
+ *  providers failed can be started again exactly as it was (retryAiDown). Callers re-read metadata after motionStart. */
+async function keepStartPayload(payload: Record<string, any>): Promise<void> {
+  const id = String(payload.history_id || "");
+  if (!/^[0-9a-f-]{36}$/i.test(id)) return;
+  const { secret: _s, yt_auth: _y, ...rest } = payload;
+  void _s; void _y;
+  const admin = createAdminClient();
+  const { data } = await admin.from("history").select("metadata").eq("id", id).maybeSingle();
+  if (!data) return;
+  await admin.from("history").update({ metadata: { ...(data.metadata || {}), start_payload: rest } }).eq("id", id);
+}
+
+/** Modal's error when the plan route answered that every AI provider failed (modal_motion.py). */
+const AI_DOWN = /AI editor sedang tidak tersedia/i;
+/** How many times one video is started again after the AI providers failed it (each try waits for a fresh plan). */
+const AI_DOWN_RETRIES = 2;
+
+/** A video the AI providers failed (all of code28 / ToAPIs / DragonAPI down for a few minutes — 2026-12-03, a client's
+ *  CLIPPER clip) starts again by itself from its kept start request, instead of failing: same row, the credit stays
+ *  held, a fresh plan token. True = restarted (the row stays pending). */
+async function retryAiDown(hist: HistoryRow, error: string): Promise<boolean> {
+  const meta = hist.metadata || {};
+  const tries = Number(meta.ai_retry) || 0;
+  const p = meta.start_payload as Record<string, any> | undefined;
+  if (!AI_DOWN.test(error) || !p || tries >= AI_DOWN_RETRIES || !hist.task_id) return false;
+  const admin = createAdminClient();
+  const token = newPlanToken();
+  // claim it (a second settle of the same failed call does nothing) and hand the new token over before Modal asks
+  const { data: claimed } = await admin.from("history")
+    .update({
+      task_id: `${MOTION_PLANNING_TASK}:retry`,
+      metadata: { ...meta, plan_token: token, ai_retry: tries + 1, stage: "queued", step_started_at: new Date().toISOString(),
+        ai_retry_reason: error.slice(0, 200) },
+    })
+    .eq("id", hist.id).eq("status", "pending").eq("task_id", hist.task_id).select("id");
+  if (!claimed?.length) return true; // another settle took it
+  let ytAuth: unknown = null;
+  if (p.clip?.source_type === "youtube") {
+    const { clipperYoutubeAuth } = await import("@/lib/clipper");
+    ytAuth = await clipperYoutubeAuth().catch(() => null);
+  }
+  const start = await motionStart({ ...p, plan_token: token, ...(ytAuth ? { yt_auth: ytAuth } : {}) });
+  const { data: cur } = await admin.from("history").select("metadata").eq("id", hist.id).maybeSingle();
+  if (!start.ok) {
+    await failMotionRow({ ...hist, metadata: cur?.metadata || meta }, `Motion render failed: ${error}`);
+    return true;
+  }
+  await admin.from("history").update({ task_id: start.callId, metadata: { ...(cur?.metadata || meta), stage: "queued" } })
+    .eq("id", hist.id).eq("status", "pending");
+  return true;
 }
 
 /** Start a Custom Style (VGC) run on the least busy account that has the VGC
@@ -1221,6 +1275,8 @@ export async function settleMotionRow(hist: HistoryRow, pre?: MotionCheck): Prom
   }
   if (r.status === "failed") {
     if (padatRun) await alertVgcRelays(r.apiError, r.relayError);
+    // the AI providers were all down for a moment: the same job starts again (≤ AI_DOWN_RETRIES) instead of failing
+    if (!padatRun && (await retryAiDown(hist, String(r.error || "")))) return { state: "pending", p2Status: "retry" };
     await failMotionRow(hist, (padatRun ? `${runName}: ${r.error} — kredit dipulangkan.` : `Motion render failed: ${r.error}`).slice(0, 500));
     return { state: "settled", status: "failed", error: r.error };
   }

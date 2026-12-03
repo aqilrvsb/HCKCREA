@@ -41,7 +41,7 @@ export async function alertAiDown(where: string, error: string): Promise<void> {
       `Di: ${where}`,
       `Ralat: ${err}`,
       "",
-      `Video klien sedang GAGAL (kredit dipulangkan) — ${chain.map((c) => c.name).join(", ")} semua tidak menjawab.`,
+      `${chain.map((c) => c.name).join(", ")} semua tidak menjawab. Video klien dicuba semula automatik (sehingga 2 kali); jika masih gagal, kredit dipulangkan.`,
       `Semak baki ${chain.map((c) => `${c.name} (${c.site})`).join(", ")}, dan top up.`,
       "Butiran setiap cubaan: admin → Usage Chat (feature motion_director / clipper_polish).",
     ].join("\n"));
