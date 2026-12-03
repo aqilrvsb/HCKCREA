@@ -907,6 +907,14 @@ def _render(comp: str, props: dict, d: Path, out: Path, scale: float, pct_from: 
     fallback: a failed HyperFrames render is tried once more from scratch, then the job fails. It always
     renders 1080p; a 720p job is scaled down afterwards."""
     t = time.time()
+    if p.get("keep_job"):
+        # an internal A/B test (never client jobs): the exact composition + props this render gets, so another
+        # renderer / host (salad/hf-render) can render the very same video from the kept job folder
+        try:
+            (d / "hf_render.json").write_text(json.dumps({"comp": comp, "props": props}, ensure_ascii=False), encoding="utf-8")
+            JOBS.commit()
+        except Exception as e:  # noqa: BLE001
+            print("keep_job hf_render.json skipped:", str(e)[:160])
     if str(p.get("renderer") or "") == "hyperframes":
         tries = []
         for attempt in range(2):

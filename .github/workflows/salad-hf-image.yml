@@ -1,0 +1,25 @@
+# SaladCloud A/B test (2026-12-03): build the HyperFrames render image (salad/hf-render) and push it to ttl.sh
+# (anonymous registry, expires in 24 h — public code only, no secrets). Run by hand.
+name: salad-hf-image
+on:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Stage the build context (as Modal's add_local_dir ignores)
+        run: |
+          mkdir -p ctx
+          rsync -a --exclude node_modules --exclude build --exclude out --exclude 'public/sfx' motion/ ctx/motion/
+          rsync -a --exclude node_modules --exclude dist motion-hf/ ctx/motion-hf/
+          cp salad/hf-render/worker.py ctx/
+          du -sh ctx/*
+      - name: Build and push
+        run: |
+          TAG="ttl.sh/plhf-${{ github.run_id }}-$(openssl rand -hex 6):24h"
+          docker build -f salad/hf-render/Dockerfile -t "$TAG" ctx
+          docker push "$TAG"
+          docker images "$TAG" --format '{{.Size}}'
+          echo "IMAGE=$TAG" | tee -a "$GITHUB_STEP_SUMMARY"
