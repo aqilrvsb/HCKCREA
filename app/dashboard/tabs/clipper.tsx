@@ -13,7 +13,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Check, ChevronDown, Copy, Download, Flame, Link2, Loader2, Play, Plus, Radio, ScissorsLineDashed, Search, Square, Trash2, Upload, X } from "lucide-react";
 import ClipPreview, { ClipBrollEditor, ClipCaptionEditor, brollFixFor, type BrollFix, type CapFix } from "./clipper-preview";
-import { MAX_OWN_CLIPS, clipKey, clipLength, clipParts, isStitched, partsOverlap, ownClipsOf, overlayNoteOf, overlaySig, type ClipPart, type OverlayStyle, type OwnClip, type VisualMode } from "@/lib/clipper-preview";
+import { MAX_OWN_CLIPS, type HookPinChoice, clipKey, clipLength, clipParts, isStitched, partsOverlap, ownClipsOf, overlayNoteOf, overlaySig, type ClipPart, type OverlayStyle, type OwnClip, type VisualMode } from "@/lib/clipper-preview";
 import { uploadOwn } from "@/lib/upload-own";
 import { LOCK_CAPTION_LOOKS } from "@/lib/motion-manual";
 import { uploadImage } from "@/lib/upload-image";
@@ -188,6 +188,8 @@ export default function ClipperTab({ projectId }: { projectId?: string }) {
   const [hookOn, setHookOn] = useState(true);
   // client request 2026-12-03: a longer hook, one overlay layout for every headline, and their own overlay instructions
   const [hookSec, setHookSec] = useState<3 | 5 | 7>(3);
+  // "Tajuk hook kekal di atas" (the reference set's pinned hook): auto = the AI's pick per clip
+  const [hookPin, setHookPin] = useState<HookPinChoice>("auto");
   const [overlayStyle, setOverlayStyle] = useState<OverlayStyle>("ai");
   const [overlayNote, setOverlayNote] = useState(""); // applied (the preview + render use it)
   const [noteDraft, setNoteDraft] = useState(""); // being typed
@@ -233,6 +235,7 @@ export default function ClipperTab({ projectId }: { projectId?: string }) {
         if (p.captionPos === "mid" || p.captionPos === "low") setCaptionPos(p.captionPos);
         if (typeof p.hookOn === "boolean") setHookOn(p.hookOn);
         if (p.hookSec === 5 || p.hookSec === 7) setHookSec(p.hookSec);
+        if (p.hookPin === "on" || p.hookPin === "off") setHookPin(p.hookPin);
         if (["over", "split", "pip"].includes(p.overlayStyle)) setOverlayStyle(p.overlayStyle);
         if (typeof p.overlayNote === "string") { setOverlayNote(overlayNoteOf(p.overlayNote)); setNoteDraft(overlayNoteOf(p.overlayNote)); }
         if (p.visual === "broll" || p.visual === "own") setVisual(p.visual);
@@ -252,8 +255,8 @@ export default function ClipperTab({ projectId }: { projectId?: string }) {
     fetch("/api/motion/rate").then((r) => r.json()).then((d) => setRate(Number(d?.rate) || null)).catch(() => undefined);
   }, []);
   useEffect(() => {
-    try { localStorage.setItem(PREFS_KEY, JSON.stringify({ frame, captions, captionLook, captionPos, hookOn, hookSec, overlayStyle, overlayNote, visual, ownClips, music, sfx, jumpcut, coldOpen, polish, wmText, wmImage, duration, styleMode, styleId })); } catch { /* private mode */ }
-  }, [frame, captions, captionLook, captionPos, hookOn, hookSec, overlayStyle, overlayNote, visual, ownClips, music, sfx, jumpcut, coldOpen, polish, wmText, wmImage, duration, styleMode, styleId]);
+    try { localStorage.setItem(PREFS_KEY, JSON.stringify({ frame, captions, captionLook, captionPos, hookOn, hookSec, hookPin, overlayStyle, overlayNote, visual, ownClips, music, sfx, jumpcut, coldOpen, polish, wmText, wmImage, duration, styleMode, styleId })); } catch { /* private mode */ }
+  }, [frame, captions, captionLook, captionPos, hookOn, hookSec, hookPin, overlayStyle, overlayNote, visual, ownClips, music, sfx, jumpcut, coldOpen, polish, wmText, wmImage, duration, styleMode, styleId]);
   const osig = overlaySig(overlayStyle, overlayNote);
   const overlay = { style: overlayStyle, note: overlayNote, hook_sec: hookSec };
 
@@ -519,7 +522,7 @@ export default function ClipperTab({ projectId }: { projectId?: string }) {
             })(),
           })),
           settings: { mode, style_mode: styleMode, ...(styleMode === "one" ? { style_id: styleId } : {}),
-            frame, captions, captionLook, captionPos, hook: hookOn, hook_sec: hookSec, overlay_style: overlayStyle, overlay_note: overlayNote,
+            frame, captions, captionLook, captionPos, hook: hookOn, hook_sec: hookSec, hook_pin: hookPin, overlay_style: overlayStyle, overlay_note: overlayNote,
             ...(visual !== "speaker" ? { visual: { mode: visual, own: ownClips, roll } } : {}),
             music, sfx, jumpcut, coldOpen, polish, cta, auto_editor: autoEditor, watermark: { text: wmText.trim() || undefined, image: wmImage || undefined } },
         }),
@@ -917,7 +920,7 @@ export default function ClipperTab({ projectId }: { projectId?: string }) {
                     <div className="lg:order-2 lg:sticky lg:top-4">
                       <ClipPreview jobId={job.id} mediaUrl={job.analysis?.media_url} clips={clips} auto={pickSet.size ? Math.min(...pickSet) : 0} autoPicked={pickSet.size > 0}
                         focus={(() => { const o = brollOpen?.startsWith(`${job.id}:`) ? brollOpen : capOpen?.startsWith(`${job.id}:`) ? capOpen : null; return o ? Number(o.split(":")[1]) : null; })()}
-                        settings={{ frame, captions, captionLook, captionPos, hookOn, jumpcut, coldOpen, polish, wmText, wmImage, cta, hookSec, overlayStyle, overlayNote, visual, own: ownClips, roll }} theme={THEME} />
+                        settings={{ frame, captions, captionLook, captionPos, hookOn, jumpcut, coldOpen, polish, wmText, wmImage, cta, hookSec, overlayStyle, overlayNote, visual, own: ownClips, roll, hookPin }} theme={THEME} />
                     </div>
                     <div className="lg:order-1 space-y-4 min-w-0">
                       <div>
@@ -978,6 +981,14 @@ export default function ClipperTab({ projectId }: { projectId?: string }) {
                               </>
                             )}
                           </div>
+                          {hookOn && (
+                            <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
+                              <span className="text-[10px] font-bold text-[var(--color-text-muted)]">📌 Tajuk kekal di atas</span>
+                              <Chip active={hookPin === "auto"} onClick={() => setHookPin("auto")} title="AI pilih untuk setiap klip">Auto</Chip>
+                              <Chip active={hookPin === "on"} onClick={() => setHookPin("on")} title="Selepas hook, tajuk mengecil ke atas & kekal sepanjang video">Ya</Chip>
+                              <Chip active={hookPin === "off"} onClick={() => setHookPin("off")}>Tidak</Chip>
+                            </div>
+                          )}
                         </div>
                         <div>
                           <label className={label}>Buka dengan punchline</label>

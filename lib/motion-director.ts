@@ -100,6 +100,8 @@ export type ProDirection = {
   side?: Record<string, unknown>[];
   /** News strips over the speaker (a "TERKINI" tag, the headline, an optional ticker). */
   banner?: Record<string, unknown>[];
+  /** glass chips: a list / steps / CTA as frosted pills popping in over the speaker */
+  chips?: Record<string, unknown>[];
   /** A huge word behind the speaker's head (the speaker cut-out is drawn over it). */
   behind?: Record<string, unknown>[];
   /** The director's beat sheet (beat → tool), written before the tools: logged with the job, not rendered. */
@@ -342,7 +344,7 @@ function clientChoices(input: EditInput): string {
 // it. Each option is described by its feel, never assigned to a content type
 // as a rule — the model weighs footage, speaker, product and angle itself.
 const PRO_SETS = {
-  hook_style: ["slam", "rise", "blocks", "marker", "stack", "headline"],
+  hook_style: ["slam", "rise", "blocks", "marker", "stack", "headline", "editorial"],
   font: ["montserrat", "archivo", "anton", "bebas", "poppins", "inter", "playfair", "mono", "marker", "pixel", "comic", "rounded"],
   caption_fx: ["pop", "color", "box", "underline"],
   texture: ["none", "paper", "film", "crt", "halftone", "grid", "glow"],
@@ -361,6 +363,7 @@ const PRO_FEEL: Record<string, Record<string, string>> = {
     slam: "each word slams in with a blur — punchy", rise: "words rise blur-to-sharp — smooth", blocks: "each line on a colour block — bold, editorial",
     marker: "the line lands, a highlighter sweeps the key word and an underline draws — explainer", stack: "one big word per line — poster feel (hook ≤ 4 words)",
     headline: "news-explainer title: white stroked line, then its last part (or the hook \"sub\") wiped in on a colour box — calm authority",
+    editorial: "the premium creator title: lead-in words in a small italic serif, the key word HUGE in the accent colour, the last words small — stepped like a staircase, blurring in (tips, stories, reviews, lifestyle)",
   },
   font: {
     montserrat: "round, friendly, heavy", archivo: "wide and heavy", anton: "condensed, tall, loud", bebas: "condensed caps, clean and tall", poppins: "geometric, friendly", inter: "clean, modern",
@@ -545,13 +548,15 @@ export const PRO_DIRECTION = (recent: string[]) => `PRO FINISH — you are also 
     {"kind": "dots", "at": CUE, "to": CUE, "bg": BG, "heading"?: ≤40, "total": 10 | 20 | 50 | 100, "hit": number (how many of them), "label"?: ≤40 (what they are: "orang ada masalah gula", "pelanggan repeat"), "icon"?: "person" | "dot", "tone"?: TONE} — MINIMAL GRAPHICS: an icon array where "hit" of "total" light up one by one as the count runs ("8 dari 10 orang", "1 dalam 3 wanita", "70% pelanggan" = 70 of 100) — ONLY a share the speaker says,
     {"kind": "stick", "at": CUE, "to": CUE, "bg": BG, "heading"?: ≤40, "beats": [{"at": CUE, "pose": "stand" | "happy" | "sad" | "think" | "shock" | "point" | "run" | "wave" | "idea" | "shrug", "say"?: ≤40 (a short speech bubble in the speaker's words)}] (1–6)} — a STICK-FIGURE explainer: one cartoon stick figure acts out a story / situation / feeling beat by beat as the speaker tells it ("dulu saya penat" → sad, "lepas tu saya cuba" → think, "terus bertenaga" → happy, "korang pun boleh" → point); great for a relatable problem → solution story, a customer's situation, a "bayangkan…",
     {"kind": "breakdown", "at": CUE, "to": CUE, "bg": BG, "heading"?: ≤40 (the product / thing), "parts": [{"at": CUE, "label": ≤22 (a part, an ingredient, a layer, a feature), "sub"?: ≤34 (what it does)}] (2–6)} — the product PULLED APART: its picture splits into layers (an exploded view) while each part / ingredient / feature the speaker names is called out with a line drawn to it; plan a B-roll (the product picture) at the same moment and its picture is used,
+    {"kind": "folder", "at": CUE, "to": CUE, "bg": BG, "heading"?: ≤40, "total": number 3–40 (the count the speaker says), "label"?: ≤18 ("video", "resepi", "design", "testimoni")} — a NUMBER MADE VISIBLE: a folder taps open and that many cards fly out into a grid with a counter "n / N" — for "30 video", "100 resepi", "50 template", "ribuan testimoni" (cap 40) — ONLY a count the speaker says,
     {"kind": "receipt", "at": CUE, "to": CUE, "bg": BG, "title"?: ≤30 (the shop / bundle name), "items": [{"at": CUE, "label": ≤22, "value": ≤12 ("RM39", "PERCUMA")}] (≤6), "total"?: {"at": CUE, "label"?: ≤12 ("JUMLAH", "BAYAR"), "value": ≤12}, "stamp"?: {"at": CUE, "text": ≤16 ("JIMAT RM20", "PERCUMA POS")}} — a receipt printing out item by item, the total counting up, a red stamp slamming on: a bundle, what you get for the price, a promo — ONLY prices the speaker says,
     {"kind": "chat", "at": CUE, "to": CUE, "bg": BG, "style": "comments" | "chat" | "notif", "title"?: ≤30 (sheet / contact name), "messages": [{"at": CUE, "text": ≤90, "who"?: "them" | "me", "name"?: ≤20, "likes"?: ≤8}] (≤6)} — "comments" = a comment sheet whose rows slide in (a question viewers ask, that the speaker reads out or answers), "chat" = a message thread with typing dots (a conversation the speaker recounts: "customer tanya…", "saya jawab…"), "notif" = notification banners dropping in (an order, a reminder, a message the speaker mentions). ONLY words the speaker actually says — never invent reviews, testimonials, names or numbers (no "name" unless the speaker says one),
-    BG = "dark" (charcoal, warm glow, faint grid) | "red" | "accent" | "paper" | "cork" | "yellow" | "blue" | "notebook" (lined school paper, red margin — tips, tutorials) | "chalk" (green chalkboard in a wooden frame — teacher, lessons) | "grid" (graph paper — numbers, plans) | "gradient" (deep night with drifting colour light — premium, emotional) | "burst" (a sunburst turning behind a slammed word or price) | "blobs" (liquid motion: soft colour blobs morphing on a deep gradient — beauty, wellness, premium, calm) | "particles" (parallax: three depths of floating dots drifting up — tech, ideas, night, dreamy)${STYLED ? ` | "style" (the "palette" colours — the style's own background: give MOST scenes "style"; use another background only when the style's brief would use it too — e.g. a paper or notebook background for a paper / editorial / scrapbook style, never a background whose colours or mood the brief rules out)` : ""}; TONE = "white" | "yellow" | "green" | "red" | "blue" | "accent";
+    BG = "dark" (charcoal, warm glow, faint grid) | "red" | "accent" | "paper" | "cork" | "yellow" | "blue" | "notebook" (lined school paper, red margin — tips, tutorials) | "chalk" (green chalkboard in a wooden frame — teacher, lessons) | "grid" (graph paper — numbers, plans) | "gradient" (deep night with drifting colour light — premium, emotional) | "burst" (a sunburst turning behind a slammed word or price) | "blobs" (liquid motion: soft colour blobs morphing on a deep gradient — beauty, wellness, premium, calm) | "particles" (parallax: three depths of floating dots drifting up — tech, ideas, night, dreamy) | "scrapbook" (cream grid paper with a soft leaf shadow — chapter cards, "Langkah 1 / 2", tips, lifestyle; dark text)${STYLED ? ` | "style" (the "palette" colours — the style's own background: give MOST scenes "style"; use another background only when the style's brief would use it too — e.g. a paper or notebook background for a paper / editorial / scrapbook style, never a background whose colours or mood the brief rules out)` : ""}; TONE = "white" | "yellow" | "green" | "red" | "blue" | "accent";
     any scene may set "speaker": "left" | "right" (the speaker stays on screen as a die-cut sticker in that bottom corner while the scene plays — keeps the face and trust on screen during a long scene; at most 2 scenes per video), "enter": "cut" (default — the hard explainer cut) | "push" | "zoom" (zoom-through) | "whip" | "wipe" | "rise" | "iris" | "tear" (torn paper rises — paper / notebook scenes) | "liquid" (a wobbling liquid blob opens the scene — soft, beauty, drinks) | "shape" (a turning diamond grows over the frame — a bold reveal) | "flip" (the scene flips in like a 3D card — "the other side", a turnaround) | "blinds" (diagonal stripes sweep it in — a mask transition, a new chapter) — vary the entrances through the video, and "rain": one emoji that rains over it (💸 money talk, 💧 water, 🔥 hot deal, 😭 pain…),
     a scene lasts 1.5–14 s, never during the hook (a float card may) or the CTA; stickers and B-roll pause under it; keep the speaker on screen for the hook, the personal / emotional moments and the CTA,
   "behind": [{"at": CUE, "to"?: CUE, "text": ≤14 (1–2 spoken words), "tone"?: TONE}] — ONE HUGE WORD standing behind the speaker's head (the speaker is cut out and drawn over it — the viral "text behind the person" look): 0–2 per video, on the speaker's strongest word while THEY are on screen (the speaker shot between scenes, never inside a scene's time where it can't show; the product name, the result, "PALSU", "RM39"); never together with side words, a banner or a sticker (a sticker on the same moment is dropped — never also plan the same word as a bigword),
   "banner": [{"at": CUE, "to"?: CUE, "tag": ≤12 ("TERKINI", "PENTING", "INFO", "AMARAN", "FAKTA"), "text": ≤48 (the headline in the speaker's words), "ticker"?: ≤90 (a running line of the key facts said)}] — a news strip over the speaker (a blinking tag, the headline wiping open, a ticker): 0–2 per video, for a fact, a rule, news or a warning while the speaker is on screen; never together with side words,
+  "chips": [{"at": CUE, "to"?: CUE, "title"?: ≤30, "items": [{"at": CUE, "text": ≤32, "emoji"?: one emoji}] (1–4)}] — GLASS CHIPS: frosted UI pills that pop in one by one over the speaker (beside the head) while they keep talking — a short list, the steps, what's inside, the benefits, a CTA ("Free postage", "COD", "Tekan beg kuning"); 0–2 per video, never together with side words, a banner or a scene; the speaker's own words, short,
   "side": [{"at": CUE, "to"?: CUE, "align": "left" | "right" | "center", "words": [{"at": CUE, "text": ≤16, "tone"?: TONE, "size"?: "sm" | "md" | "lg"}] (1–3, stacked)}] — big words beside the speaker's head on the line that deserves them; mix sizes like an editor ("KEPUTUSAN" sm → "RHB" lg → "SENDIRI" md yellow), or "center" for ONE huge embossed word over the head on a punchline ("PALSU"). Only words that carry meaning (a claim, a number, a key noun / verb) — never fillers or interjections ("haa", "okey", "eh", "korang", "kan").
 Every scene / side word shows ONLY words, numbers and facts the speaker actually says — short, punchy, in their language.
 THE REFERENCE LEVEL (a top Malaysian news-explainer TikTok, the bar to reach when the content allows): a calm "headline" hook title with a float card of the source (badge "VIRAL") under it; the speaker states each point while side words land on the strongest words; every point then cuts (hard cut) to its own scene, numbered "1. … / 2. … / 3. …": a dark build whose lines slam in word by word ("TAKDE CHARGE" green → "BAYAR RM100" → "TOLAK RM100 JE" on a yellow box), a red stat build ("NAMA DIA" → "MDR" xl → "0.35%" count, yellow → "0.6%" → "KAD KREDIT" on a black box), a cork / paper collage (tag heading "CONTOHNYA", yellow note, starburst price, red strip), an article card of the news with its key words highlighted, a timeline of dates (green / red / yellow dots), a compare of two numbers; between scenes the speaker with side words; a closing question build right before the CTA ("JADI KORANG RASA…?" → "KOMEN KAT BAWAH" on a yellow box); "captions": "subtle", "fx": "light", no end card or a quiet one. For a selling / product video the same kit tells the product story (a stat build of the result, a compare of before → after or price vs value, a card of the product, a collage of variants / uses, a timeline of the routine) — still built from what is said.
@@ -657,6 +662,17 @@ function cleanDirection(d: any, nWords: number, duration: number): ProDirection 
       const to = cueIn(b?.to, nWords, duration);
       return { at, ...(to !== undefined ? { to } : {}), tag: clean(b?.tag, 12) || "TERKINI", text, ...(clean(b?.ticker, 90) ? { ticker: clean(b.ticker, 90) } : {}) };
     }).filter(Boolean).slice(0, 2) as Record<string, unknown>[] : undefined,
+    chips: Array.isArray(d.chips) ? d.chips.map((c: any) => {
+      const at = cueIn(c?.at, nWords, duration);
+      if (at === undefined) return null;
+      const items = (Array.isArray(c?.items) ? c.items : []).map((it: any) => {
+        const text = clean(it?.text, 32);
+        return text ? { at: cueIn(it?.at, nWords, duration) ?? at, text, ...(emojiOf(it?.emoji) ? { emoji: emojiOf(it.emoji) } : {}) } : null;
+      }).filter(Boolean).slice(0, 4);
+      if (!items.length) return null;
+      const to = cueIn(c?.to, nWords, duration);
+      return { at, ...(to !== undefined ? { to } : {}), ...(clean(c?.title, 30) ? { title: clean(c.title, 30) } : {}), items };
+    }).filter(Boolean).slice(0, 2) as Record<string, unknown>[] : undefined,
   };
   // a word behind the speaker inside a full-screen scene can never show (the scene hides the speaker): drop it
   if (out.behind?.length && out.scenes?.length) {
@@ -669,7 +685,7 @@ function cleanDirection(d: any, nWords: number, duration: number): ProDirection 
 }
 
 const SCENE_TONES = new Set(["white", "yellow", "green", "red", "blue", "accent", "black"]);
-const SCENE_BGS = new Set(["dark", "red", "accent", "paper", "cork", "yellow", "blue", "notebook", "chalk", "grid", "gradient", "burst", "style", "blobs", "particles"]);
+const SCENE_BGS = new Set(["dark", "red", "accent", "paper", "cork", "yellow", "blue", "notebook", "chalk", "grid", "gradient", "burst", "style", "blobs", "particles", "scrapbook"]);
 const STICK_POSES = new Set(["stand", "happy", "sad", "think", "shock", "point", "run", "wave", "idea", "shrug"]);
 /** One emoji (a pictographic cluster) or nothing. */
 const emojiOf = (v: unknown) => (typeof v === "string" && v.length <= 8 && /\p{Extended_Pictographic}/u.test(v) ? v.trim() : undefined);
@@ -677,7 +693,7 @@ const emojiOf = (v: unknown) => (typeof v === "string" && v.length <= 8 && /\p{E
 /** One explainer scene, cleaned to what scenesPro.tsx draws (unknown fields dropped, text clipped). */
 function cleanScene(sc: any, nWords: number, duration: number): Record<string, unknown> | null {
   const kind = String(sc?.kind || "");
-  if (!["build", "timeline", "collage", "card", "compare", "checklist", "steps", "ring", "chart", "split", "annotate", "chat", "map", "receipt", "dots", "stick", "breakdown"].includes(kind)) return null;
+  if (!["build", "timeline", "collage", "card", "compare", "checklist", "steps", "ring", "chart", "split", "annotate", "chat", "map", "receipt", "dots", "stick", "breakdown", "folder"].includes(kind)) return null;
   const at = cueIn(sc?.at, nWords, duration);
   if (at === undefined) return null;
   const to = cueIn(sc?.to, nWords, duration);
@@ -808,6 +824,10 @@ function cleanScene(sc: any, nWords: number, duration: number): Record<string, u
     })).slice(0, 6);
     if (!beats.length) return null;
     out.beats = beats;
+  } else if (kind === "folder") {
+    const total = Math.round(Number(sc?.total));
+    if (!Number.isFinite(total) || total < 3) return null;
+    Object.assign(out, { total: Math.min(40, total), ...(clean(sc?.label, 18) ? { label: clean(sc.label, 18) } : {}) });
   } else if (kind === "breakdown") {
     const parts = (Array.isArray(sc?.parts) ? sc.parts : []).map((pt: any) => {
       const label = clean(pt?.label, 22);

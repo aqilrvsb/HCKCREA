@@ -116,9 +116,48 @@ const Headline: React.FC<{ text: string; sub?: string; frame: number; end: numbe
   );
 };
 
+/** "editorial" — the reference set's multi-font title (2026-12-03): the words before the key word small in an italic
+ *  serif, the key word HUGE in the condensed display face and the accent colour, the words after it small in a clean
+ *  sans — stepped like a staircase (lead left, key centred, tail right); each word blurs in, the key word pops. */
+const EditorialHook: React.FC<{ text: string; frame: number; end: number; look: Look }> = ({ text, frame, end, look }) => {
+  const raw = text.replace(/\s+/g, ' ').trim().split(' ').filter(Boolean).slice(0, 10);
+  const key = keyIndex(raw);
+  const lead = raw.slice(0, key).join(' ');
+  const tail = raw.slice(key + 1).join(' ');
+  const KEYF = { family: "'Anton', sans-serif", weight: 400, charW: 0.47, upper: true, track: 0.5 } as Look['display'];
+  const keyText = raw[key].toUpperCase();
+  const keySize = Math.max(110, Math.min(230, Math.floor(((W - 140) * 100) / Math.max(1, textWidth(keyText, KEYF, 100)))));
+  const small = (s: string, base: number, f: Look['display']) => Math.max(40, Math.min(base, Math.floor(((W - 180) * 100) / Math.max(1, textWidth(s, f, 100)))));
+  const SERIF = { family: "'Playfair Display', serif", weight: 800, charW: 0.6, upper: false, track: -0.5 } as Look['display'];
+  const SANS = { family: "'Inter', sans-serif", weight: 700, charW: 0.6, upper: false, track: -0.5 } as Look['display'];
+  const leadSize = lead ? small(lead, 76, SERIF) : 0;
+  const tailSize = tail ? small(tail, 54, SANS) : 0;
+  const out = interpolate(frame, [end - 7, end], [0, 1], clamp);
+  const accent = look.hi && !/^#(fff|ffffff|111|111111|000|000000)$/i.test(look.hi) ? look.hi : '#FFE600';
+  const enter = (delay: number, pop = false): React.CSSProperties => {
+    const p = interpolate(frame - delay, [0, pop ? 7 : 6], [0, 1], { ...clamp, easing: Easing.out(Easing.cubic) });
+    return { opacity: Math.min(1, p * 1.5) * (1 - out), filter: p < 0.98 ? `blur(${((1 - p) * (pop ? 14 : 10)).toFixed(1)}px)` : undefined,
+      transform: pop ? `scale(${(1.2 - 0.2 * p).toFixed(3)}) translateY(${(-40 * out).toFixed(1)}px)` : `translateY(${((1 - p) * 18 - 40 * out).toFixed(1)}px)` };
+  };
+  return (
+    <AbsoluteFill style={{ pointerEvents: 'none' }}>
+      <AbsoluteFill style={{ background: 'linear-gradient(180deg, rgba(0,0,0,0.55) 0%, rgba(0,0,0,0.3) 30%, rgba(0,0,0,0) 50%)', opacity: 1 - out }} />
+      <div style={{ position: 'absolute', left: 70, right: 70, top: TOP, display: 'flex', flexDirection: 'column' }}>
+        {lead && <div style={{ alignSelf: 'flex-start', fontFamily: SERIF.family, fontStyle: 'italic', fontWeight: 500, fontSize: leadSize, color: '#fff', lineHeight: 1.05,
+          textShadow: '0 4px 18px rgba(0,0,0,0.55)', whiteSpace: 'nowrap', ...enter(-2) }}>{lead}</div>}
+        <div style={{ alignSelf: 'center', fontFamily: KEYF.family, fontSize: keySize, lineHeight: 0.95, color: accent, letterSpacing: 1, whiteSpace: 'nowrap',
+          textShadow: '0 8px 0 rgba(0,0,0,0.4), 0 14px 34px rgba(0,0,0,0.45)', ...enter(lead ? 3 : -2, true) }}>{keyText}</div>
+        {tail && <div style={{ alignSelf: 'flex-end', fontFamily: SANS.family, fontWeight: 700, fontSize: tailSize, color: '#fff', lineHeight: 1.1, letterSpacing: -0.5,
+          textShadow: '0 3px 14px rgba(0,0,0,0.6)', whiteSpace: 'nowrap', ...enter(lead ? 8 : 4) }}>{tail.toLowerCase()}</div>}
+      </div>
+    </AbsoluteFill>
+  );
+};
+
 export const HookPro: React.FC<{ text: string; sub?: string; frame: number; end: number; look: Look; faceTop: number }> = ({ text, sub, frame, end, look, faceTop }) => {
   const { fps } = useVideoConfig();
   if (look.hook === 'headline') return <Headline text={text} sub={sub} frame={frame} end={end} look={look} />;
+  if (look.hook === 'editorial') return <EditorialHook text={text} frame={frame} end={end} look={look} />;
   const face = look.display;
   const words = splitWords(text, face.upper).slice(0, 12);
   const key = keyIndex(words);

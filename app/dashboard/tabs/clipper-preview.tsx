@@ -3,8 +3,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, Loader2, Pause, Play, RotateCcw, Upload, Volume2, VolumeX } from "lucide-react";
 import {
-  captionFixMap, clipFlash, clipKey, clipSeed, coverOnTimeline, isStitched, stitchedTimeline, type ClipPart, coverSig, faceTrack, fixedText, hookTo, overlaySig, polishOnTimeline, previewFaces, previewProps, previewTimeline,
-  type CoverShot, type OverlayStyle, type OwnClip, type PWord, type PolishHeadline, type PolishKeyword, type PolishShot, type PolishZoom, type SrcFaces, type VisualMode,
+  captionFixMap, clipFlash, clipKey, clipSeed, coverOnTimeline, hookPinBool, isStitched, stitchedTimeline, type ClipPart, coverSig, faceTrack, fixedText, hookTo, overlaySig, polishOnTimeline, previewFaces, previewProps, previewTimeline,
+  type CoverShot, type HookPinChoice, type OverlayStyle, type OwnClip, type PWord, type PolishHeadline, type PolishKeyword, type PolishShot, type PolishZoom, type SrcFaces, type VisualMode,
 } from "@/lib/clipper-preview";
 import { uploadOwn } from "@/lib/upload-own";
 
@@ -41,6 +41,8 @@ export type PreviewSettings = {
   /** "🎙️ Suara sahaja": the speaker on camera, or other pictures over the voice (stock B-roll / the client's own videos);
    *  roll = "🔄 Tukar B-roll" presses */
   visual: VisualMode; own: OwnClip[]; roll: number;
+  /** "Tajuk hook kekal di atas": auto / on / off */
+  hookPin: HookPinChoice;
 };
 type Data = {
   key: string; words: PWord[]; aligned: boolean; keywords: PolishKeyword[]; zooms: PolishZoom[]; polished: boolean;
@@ -183,7 +185,7 @@ export default function ClipPreview({ jobId, mediaUrl, clips, auto, autoPicked, 
       video: "clip://preview", tl, seed: clipSeed(jobId, clip.start, clip.end), hook: settings.hookOn ? clip.hook : null, hookTo: hookTo(settings.hookSec),
       captions: settings.captions, captionLook: settings.captionLook, captionPos: settings.captionPos, polish: settings.polish,
       keywords: pol.keywords, zooms: pol.zooms, faces: previewFaces(data.faces, tl, settings.frame), headlines: pol.headlines, shots: pol.shots,
-      cta: settings.cta === "none" ? null : settings.cta, cover,
+      cta: settings.cta === "none" ? null : settings.cta, cover, hookPin: hookPinBool(settings.hookPin),
     });
     const wmText = settings.wmText.replace(/[^\w@.\- ]/g, "").trim().slice(0, 40);
     return {

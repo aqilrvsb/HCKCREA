@@ -6,7 +6,7 @@
 // so a client's feed never reads as one template stamped over and over.
 import { highlight } from '../../motion/src/lib';
 
-export type HookStyle = 'slam' | 'rise' | 'blocks' | 'marker' | 'stack' | 'headline';
+export type HookStyle = 'slam' | 'rise' | 'blocks' | 'marker' | 'stack' | 'headline' | 'editorial';
 export type ActiveWord = 'pop' | 'color' | 'box' | 'underline';
 export type Transition = 'whip' | 'zoom' | 'push' | 'flash' | 'glitch' | 'iris';
 export type EndCardStyle = 'pill' | 'badge' | 'banner' | 'none';
@@ -180,7 +180,7 @@ export function pickLook(seed: number, accent: string, style: 'gempak' | 'clean'
   const display = pick(FACES);
   // captions stay on the wider faces (condensed ones get a bigger size, see captionsPro)
   const caption = r() < 0.7 ? pick([FACES[0], FACES[1], FACES[4], FACES[5]]) : pick(FACES);
-  const hook = pick(['slam', 'rise', 'blocks', 'marker', 'stack', 'headline'] as const);
+  const hook = pick(['slam', 'rise', 'blocks', 'marker', 'stack', 'headline', 'editorial'] as const);
   const active = pick(['pop', 'color', 'box', 'underline'] as const);
   const all: Transition[] = gempak ? ['whip', 'zoom', 'flash', 'glitch', 'push', 'iris'] : ['push', 'zoom', 'iris', 'whip', 'flash', 'glitch'];
   const main = all[Math.floor(r() * (gempak ? 4 : 3))];

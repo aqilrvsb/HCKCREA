@@ -145,8 +145,8 @@ export const ParticleBurst: React.FC<{ w: number; h: number; d: number; seed: nu
 };
 
 // ── backgrounds ───────────────────────────────────────────────────────────────
-export type BgPlus = 'blobs' | 'particles';
-export const BG_PLUS = new Set<string>(['blobs', 'particles']);
+export type BgPlus = 'blobs' | 'particles' | 'scrapbook';
+export const BG_PLUS = new Set<string>(['blobs', 'particles', 'scrapbook']);
 
 /** blobs: liquid motion — three soft blobs morph and drift on a deep gradient (a goo filter merges them). */
 export const BlobsBackground: React.FC<{ f: number; accent: string; seed: number }> = ({ f, accent, seed }) => {
@@ -444,3 +444,126 @@ export const BreakdownBody: React.FC<{ parts: BreakPart[]; image?: string; frame
       </AbsoluteFill>
     );
   };
+
+// ── round 6 (the owner's reference set, phase 2) ──────────────────────────────
+/** scrapbook: cream grid paper with a soft leaf shadow drifting over it (the references' chapter-card surface). */
+export const ScrapbookBackground: React.FC<{ f: number; seed: number }> = ({ f, seed }) => {
+  const t = f / 30;
+  const leaves = Array.from({ length: 5 }, (_, i) => {
+    const a = (seed % 7) + i * 1.3;
+    return { x: 120 + 210 * i + 20 * Math.sin(t * 0.6 + a), y: 160 + 90 * ((i * 37) % 5) + 14 * Math.cos(t * 0.5 + a), r: -30 + i * 22 + 4 * Math.sin(t + a) };
+  });
+  return (
+    <AbsoluteFill style={{ background: '#F4EDE0' }}>
+      <AbsoluteFill style={{ backgroundImage: 'linear-gradient(rgba(60,50,30,0.09) 2px, transparent 2px), linear-gradient(90deg, rgba(60,50,30,0.09) 2px, transparent 2px)',
+        backgroundSize: '64px 64px' }} />
+      <svg width={W} height={H} style={{ position: 'absolute', inset: 0, filter: 'blur(22px)', opacity: 0.22 }}>
+        {leaves.map((l, i) => (
+          <g key={i} transform={`translate(${l.x.toFixed(1)} ${l.y.toFixed(1)}) rotate(${l.r.toFixed(1)})`}>
+            <path d="M0 0 C 60 -120, 180 -140, 260 -40 C 180 20, 80 40, 0 0 Z" fill="#2f3a24" />
+            <path d="M40 30 C 110 -60, 230 -60, 300 30 C 220 80, 120 90, 40 30 Z" fill="#2f3a24" />
+          </g>
+        ))}
+      </svg>
+      <AbsoluteFill style={{ background: 'radial-gradient(ellipse at 50% 45%, rgba(0,0,0,0) 60%, rgba(80,60,30,0.16) 100%)' }} />
+    </AbsoluteFill>
+  );
+};
+
+// ── scene: folder (a number made visible: "30 video", "100 resepi") ──
+export type FolderSpec = { f: number; total: number; label?: string };
+
+/** A folder taps open and N cards fly out of it into a grid, one every few frames, the counter "n / N" running under it. */
+export const FolderBody: React.FC<{ folder: FolderSpec; frame: number; look: Look; ink: string; accent: string; title?: string; image?: string }> = ({ folder, frame, look, ink, accent, title, image }) => {
+  const face = look.display;
+  const d = frame - folder.f;
+  const N = Math.max(3, Math.min(40, folder.total));
+  const cols = N <= 10 ? 5 : N <= 24 ? 6 : 8;
+  const rows = Math.ceil(N / cols);
+  const gap = 14;
+  const areaW = W - 140, areaH = 600;
+  let cw = (areaW - gap * (cols - 1)) / cols;
+  let ch = cw * 1.55;
+  if (rows * ch + (rows - 1) * gap > areaH) { ch = (areaH - gap * (rows - 1)) / rows; cw = ch / 1.55; }
+  const gridW = cols * cw + (cols - 1) * gap;
+  const gx = (W - gridW) / 2, gy = 690;
+  const fx = W / 2, fy = 470;
+  const every = Math.max(1, Math.min(4, Math.floor(40 / N)));
+  const shown = d < 8 ? 0 : Math.min(N, Math.floor((d - 8) / every) + 1);
+  const open = interpolate(d, [2, 8], [0, 1], { ...clamp, easing: Easing.out(Easing.back(2)) });
+  const tap = d >= 0 && d < 12 ? interpolate(d, [0, 12], [0, 1], clamp) : 1;
+  const label = folder.label ? (face.upper ? folder.label.toUpperCase() : folder.label) : '';
+  const palette = [accent, '#FF5FA2', '#4FB3FF', '#3DDC97', '#FFB347', '#B388FF'];
+  return (
+    <AbsoluteFill>
+      {title && <div style={{ position: 'absolute', top: 240, left: 0, right: 0, textAlign: 'center', fontFamily: face.family, fontWeight: face.weight, letterSpacing: face.track, color: ink,
+        fontSize: fitSize(face.upper ? title.toUpperCase() : title, 72, W - 180, 1, face.charW, 32), opacity: Math.min(1, Math.max(0, d + 4) / 4) }}>{face.upper ? title.toUpperCase() : title}</div>}
+      {/* the folder (taps, its flap opens) */}
+      <svg width={220} height={170} viewBox="0 0 220 170" style={{ position: 'absolute', left: fx - 110, top: fy - 85, overflow: 'visible',
+        transform: `scale(${(0.92 + 0.08 * Math.min(1, tap * 2)).toFixed(3)})` }}>
+        <path d="M10 30 Q10 14 26 14 L84 14 L102 34 L194 34 Q210 34 210 50 L210 150 Q210 164 194 164 L26 164 Q10 164 10 150 Z" fill={accent} />
+        <path d={`M10 ${62 - 22 * open} L210 ${62 - 22 * open} L210 150 Q210 164 194 164 L26 164 Q10 164 10 150 Z`} fill="#ffffff" opacity={0.25} />
+        {tap < 1 && <circle cx={150} cy={120} r={20 + 60 * tap} fill="none" stroke="#fff" strokeWidth={5} opacity={1 - tap} />}
+      </svg>
+      {label && <div style={{ position: 'absolute', top: fy + 92, left: 0, right: 0, textAlign: 'center', fontFamily: "'Inter', sans-serif", fontWeight: 800, fontSize: 34, color: ink,
+        opacity: Math.min(1, Math.max(0, d - 2) / 5) }}>{`(${N} ${label})`}</div>}
+      {/* the cards: each flies from the folder to its slot */}
+      {Array.from({ length: shown }, (_, i) => {
+        const born = 8 + i * every;
+        const k = interpolate(d - born, [0, 8], [0, 1], { ...clamp, easing: Easing.out(Easing.back(1.4)) });
+        const col = i % cols, row = Math.floor(i / cols);
+        const tx = gx + col * (cw + gap), ty = gy + row * (ch + gap);
+        const x = fx - cw / 2 + (tx - (fx - cw / 2)) * k, y = fy - ch / 2 + (ty - (fy - ch / 2)) * k;
+        const rot = (1 - k) * (i % 2 ? 14 : -14) + (i % 3 - 1) * 2;
+        return (
+          <div key={i} style={{ position: 'absolute', left: x, top: y, width: cw, height: ch, borderRadius: Math.max(6, cw * 0.08), overflow: 'hidden',
+            transform: `rotate(${rot.toFixed(2)}deg) scale(${(0.4 + 0.6 * k).toFixed(3)})`, border: '2px solid rgba(255,255,255,0.85)', boxShadow: '0 8px 18px rgba(0,0,0,0.35)',
+            background: image ? '#111' : `linear-gradient(160deg, ${palette[i % palette.length]} 0%, #1b1b1f 100%)` }}>
+            {image && <Img src={image} style={{ width: '100%', height: '100%', objectFit: 'cover', filter: `hue-rotate(${(i * 23) % 360}deg)` }} />}
+            <svg width="100%" height="100%" viewBox="0 0 100 155" style={{ position: 'absolute', inset: 0 }}>
+              <circle cx={50} cy={77} r={15} fill="rgba(0,0,0,0.35)" />
+              <path d="M45 69 L58 77 L45 85 Z" fill="#fff" />
+            </svg>
+          </div>
+        );
+      })}
+      {/* the counter under the folder */}
+      {d >= 6 && (
+        <div style={{ position: 'absolute', top: fy + 140, left: '50%', transform: 'translateX(-50%)', background: '#fff', color: '#111', borderRadius: 999, padding: '6px 24px',
+          fontFamily: "'Inter', sans-serif", fontWeight: 900, fontSize: 40, boxShadow: '0 6px 0 rgba(0,0,0,0.25)' }}>{shown} / {N}</div>
+      )}
+    </AbsoluteFill>
+  );
+};
+
+// ── overlay: glass chips (a list / steps / CTA as frosted pills popping in over the speaker) ──
+export type ChipItem = { f: number; text: string; emoji?: string };
+export type PlacedChips = { s: number; e: number; title?: string; items: ChipItem[]; top: number; align: 'left' | 'right' };
+
+export const GlassChips: React.FC<{ chips: PlacedChips; frame: number; look: Look }> = ({ chips, frame, look }) => {
+  const out = interpolate(frame, [chips.e - 6, chips.e], [1, 0], clamp);
+  const side = chips.align === 'left' ? { left: 60 } : { right: 60 };
+  return (
+    <div style={{ position: 'absolute', top: chips.top, ...side, display: 'flex', flexDirection: 'column', alignItems: chips.align === 'left' ? 'flex-start' : 'flex-end', gap: 14, opacity: out }}>
+      {chips.title && (
+        <div style={{ fontFamily: "'Inter', sans-serif", fontWeight: 800, fontSize: 28, letterSpacing: 3, color: '#fff', textTransform: 'uppercase', textShadow: '0 2px 10px rgba(0,0,0,0.6)',
+          opacity: Math.min(1, Math.max(0, frame - chips.s) / 5) }}>{chips.title}</div>
+      )}
+      {chips.items.map((it, i) => {
+        const d = frame - it.f;
+        if (d < 0) return null;
+        const k = interpolate(d, [0, 7], [0, 1], { ...clamp, easing: Easing.out(Easing.back(1.8)) });
+        const from = chips.align === 'left' ? -70 : 70;
+        return (
+          <div key={i} style={{ display: 'flex', alignItems: 'center', gap: 14, padding: '12px 28px 12px 14px', borderRadius: 999, maxWidth: 760,
+            background: 'rgba(14,18,28,0.55)', backdropFilter: 'blur(16px)', border: '1.5px solid rgba(255,255,255,0.28)', boxShadow: '0 10px 30px rgba(0,0,0,0.3)',
+            transform: `translateX(${((1 - k) * from).toFixed(1)}px) scale(${(0.85 + 0.15 * k).toFixed(3)})`, opacity: Math.min(1, k * 1.4) }}>
+            <div style={{ width: 52, height: 52, borderRadius: 999, background: look.hi && look.hi !== '#111111' ? look.hi : '#FFE600', display: 'flex', alignItems: 'center',
+              justifyContent: 'center', fontSize: it.emoji ? 30 : 28, fontFamily: "'Inter', sans-serif", fontWeight: 900, color: '#111', flexShrink: 0 }}>{it.emoji || (i + 1)}</div>
+            <span style={{ fontFamily: "'Inter', sans-serif", fontWeight: 700, fontSize: fitSize(it.text, 40, 620, 1, 0.58, 26), color: '#fff', whiteSpace: 'nowrap' }}>{it.text}</span>
+          </div>
+        );
+      })}
+    </div>
+  );
+};

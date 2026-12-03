@@ -30,8 +30,8 @@ import {
 import { AnnotateBody, ChatBody, SplitBody, SwapText, type ChatMsg, type ChatStyle, type Note, type SplitSide } from './scenesMore';
 import { MapBody, ReceiptBody, type MapPlace, type ReceiptItem } from './scenesMap';
 import {
-  BG_PLUS, BlobsBackground, BreakdownBody, DotsBody, LINE_ENTER_PLUS, ParticleBurst, ParticlesBackground, StickBody, TrailEchoes, lineEnterPlus, sceneEnterPlus, shakeLine,
-  type BgPlus, type BreakPart, type DotsSpec, type EnterPlus, type LineEnterPlus, type StickBeat,
+  BG_PLUS, BlobsBackground, BreakdownBody, DotsBody, FolderBody, ScrapbookBackground, LINE_ENTER_PLUS, ParticleBurst, ParticlesBackground, StickBody, TrailEchoes, lineEnterPlus, sceneEnterPlus, shakeLine,
+  type BgPlus, type BreakPart, type DotsSpec, type FolderSpec, type EnterPlus, type LineEnterPlus, type StickBeat,
 } from './fxKit';
 
 export type Tone = 'white' | 'yellow' | 'green' | 'red' | 'blue' | 'accent' | 'black';
@@ -57,7 +57,7 @@ export type SceneEnter = 'cut' | 'push' | 'zoom' | 'whip' | 'wipe' | 'rise' | 'i
 export type { ChartPoint, CheckItem, Ring, Step, ChatMsg, ChatStyle, Note, SplitSide, MapPlace, ReceiptItem };
 export type PlacedScene = {
   kind: 'build' | 'timeline' | 'collage' | 'card' | 'compare' | 'checklist' | 'steps' | 'ring' | 'chart' | 'chat' | 'split' | 'annotate' | 'map' | 'receipt'
-    | 'dots' | 'stick' | 'breakdown'; s: number; e: number; bg: Bg;
+    | 'dots' | 'stick' | 'breakdown' | 'folder'; s: number; e: number; bg: Bg;
   heading?: string; kicker?: string; title?: string; caption?: string; image?: string;
   /** card look; a float card sits over the speaker (no background) at `top`, scaled by `scale` */
   style?: CardStyle; source?: string; date?: string; badge?: string; highlight?: string[]; top?: number; scale?: number;
@@ -86,6 +86,8 @@ export type PlacedScene = {
   beats?: StickBeat[];
   /** breakdown: the parts called out around the product's picture */
   parts?: BreakPart[];
+  /** folder: N cards flying out of a folder ("30 video") */
+  folder?: FolderSpec;
 };
 export type SideSize = 'sm' | 'md' | 'lg';
 export type PlacedSide = { s: number; e: number; words: { f: number; text: string; tone?: Tone; size?: SideSize }[]; align: 'left' | 'right' | 'center' };
@@ -107,12 +109,12 @@ export const toneColor = (t: Tone | undefined, look: Look, accent: string): stri
 
 const BG_COLOR: Record<Bg, string> = {
   dark: '#121517', red: '#EF4B4F', accent: '#222', paper: '#E9E0CC', cork: '#8C6B4B', yellow: '#FFD93B', blue: '#2F7BFF',
-  notebook: '#FBF8EF', chalk: '#1E3A2F', grid: '#F5F6F1', gradient: '#160F2E', burst: '#E23B3B', style: '#121517', blobs: '#150F2C', particles: '#0E1218',
+  notebook: '#FBF8EF', chalk: '#1E3A2F', grid: '#F5F6F1', gradient: '#160F2E', burst: '#E23B3B', style: '#121517', blobs: '#150F2C', particles: '#0E1218', scrapbook: '#F4EDE0',
 };
 const bgColor = (bg: Bg, accent: string) => (bg === 'accent' ? accent : bg === 'style' ? PAL.bg : BG_COLOR[bg]);
 const KIT_BGS = new Set<string>(['notebook', 'chalk', 'grid', 'gradient']);
 /** Text on a light background reads dark. */
-const lightBg = (bg: Bg) => (bg === 'style' ? PAL.light : bg === 'paper' || bg === 'yellow' || kitBgLight(bg));
+const lightBg = (bg: Bg) => (bg === 'style' ? PAL.light : bg === 'paper' || bg === 'yellow' || bg === 'scrapbook' || kitBgLight(bg));
 /** Scenes on a light background (the captions turn dark over them). */
 export const sceneOnLight = (bg: string) => lightBg(bg as Bg);
 
@@ -139,7 +141,7 @@ const SceneTexture: React.FC<{ f: number; light: boolean; accent: string }> = ({
 };
 
 export const SceneBg: React.FC<{ bg: Bg; f: number; accent: string; seed?: number }> = ({ bg, f, accent, seed = 7 }) => {
-  if (BG_PLUS.has(bg)) return <>{bg === 'blobs' ? <BlobsBackground f={f} accent={accent} seed={seed} /> : <ParticlesBackground f={f} accent={accent} seed={seed} />}<SceneTexture f={f} light={false} accent={accent} /></>;
+  if (BG_PLUS.has(bg)) return <>{bg === 'blobs' ? <BlobsBackground f={f} accent={accent} seed={seed} /> : bg === 'scrapbook' ? <ScrapbookBackground f={f} seed={seed} /> : <ParticlesBackground f={f} accent={accent} seed={seed} />}<SceneTexture f={f} light={bg === 'scrapbook'} accent={accent} /></>;
   if (KIT_BGS.has(bg)) return <><KitBackground bg={bg as KitBg} f={f} accent={accent} /><SceneTexture f={f} light={lightBg(bg)} accent={accent} /></>;
   if (bg === 'burst') return <><BurstBackground f={f} color={accent} /><SceneTexture f={f} light={false} accent={accent} /></>;
   const base = bgColor(bg, accent);
@@ -666,13 +668,15 @@ export const ScenePro: React.FC<{ sc: PlacedScene; frame: number; look: Look; ac
       </AbsoluteFill>
     );
   }
-  if ((sc.kind === 'stick' && sc.beats?.length) || (sc.kind === 'breakdown' && sc.parts?.length)) {
+  if ((sc.kind === 'stick' && sc.beats?.length) || (sc.kind === 'breakdown' && sc.parts?.length) || (sc.kind === 'folder' && sc.folder)) {
     return (
       <AbsoluteFill style={sc.enter === 'tear' ? tearClip(f, seedOf(`${sc.s}|tear`)) : sceneEnter(sc.enter, f)}>
         <SceneBg bg={sc.bg} f={f} accent={accent} seed={seedOf(`${sc.s}|bg`)} />
         {sc.rain && <Rain emoji={sc.rain} f={f} fps={fps} seed={seedOf(`${sc.s}|rain`)} lottie={lottie} />}
         <AbsoluteFill style={{ transform: push, transformOrigin: '50% 50%' }}>
-          {sc.kind === 'stick'
+          {sc.kind === 'folder'
+            ? <FolderBody folder={sc.folder!} frame={frame} look={look} ink={ink} accent={dark ? '#FFD93B' : look.hi === '#FFD93B' ? '#F2443F' : look.hi} title={sc.heading ?? sc.title} image={sc.image} />
+            : sc.kind === 'stick'
             ? <StickBody beats={sc.beats!} frame={frame} s={sc.s} look={look} ink={ink} accent={dark ? '#FFD93B' : look.hi === '#FFD93B' ? '#111' : look.hi} title={sc.heading ?? sc.title} />
             : <BreakdownBody parts={sc.parts!} image={sc.image} frame={frame} s={sc.s} look={look} ink={ink} accent={dark ? '#FFD93B' : look.hi} title={sc.heading ?? sc.title} />}
         </AbsoluteFill>

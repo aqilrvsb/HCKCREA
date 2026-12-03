@@ -30,7 +30,7 @@ import { BANNER_H, BehindText, FocusLines, NewsBanner, stickerStyle } from './sc
 import { lookFor, type Direction } from './look';
 import { HeadlineBack, HeadlineFront, PANEL, boxColor, headCamera, headClip, overTop, pipDock, variantFor, type HeadKind, type PlacedHeadline } from './headline';
 import { BLOCKS, BLOCK_BOX } from './blocks';
-import { STICK_POSES, type StickPose } from './fxKit';
+import { GlassChips, STICK_POSES, type PlacedChips, type StickPose } from './fxKit';
 import { recordBlock } from '../runtime/collect.js';
 import { ConfettiRain, Flash, shakeOffset, type Impact } from '../../motion/src/effects';
 import { TapeLayer } from '../../motion/src/guard';
@@ -67,7 +67,7 @@ const IMPACT_TYPES = new Set<ItemType>(['bigword', 'stamp', 'price']);
 const CONFETTI_COLORS = (accent: string, second: string) => ['#FFD93B', '#ffffff', accent, second === '#111111' ? '#ff5c8a' : second, '#22c55e', '#38bdf8'];
 
 const TONES = new Set<Tone>(['white', 'yellow', 'green', 'red', 'blue', 'accent', 'black']);
-const BGS = new Set<Bg>(['dark', 'red', 'accent', 'paper', 'cork', 'yellow', 'blue', 'notebook', 'chalk', 'grid', 'gradient', 'burst', 'style', 'blobs', 'particles']);
+const BGS = new Set<Bg>(['dark', 'red', 'accent', 'paper', 'cork', 'yellow', 'blue', 'notebook', 'chalk', 'grid', 'gradient', 'burst', 'style', 'blobs', 'particles', 'scrapbook']);
 const ENTERS = new Set<SceneEnter>(['cut', 'push', 'zoom', 'whip', 'wipe', 'rise', 'iris', 'tear', 'liquid', 'shape', 'flip', 'blinds']);
 const LINE_FX = new Set<LineFx>(['strike', 'marker', 'count', 'circle', 'underline', 'arrow', 'box', 'sparkle', 'roll', 'extrude', 'shine', 'particles', 'shake']);
 const LINE_ENTERS = new Set<string>(['slam', 'slide', 'type', 'scramble', 'letters', 'rise', 'outline', 'swap', 'trail', 'flip', 'drop', 'blur']);
@@ -79,7 +79,7 @@ const sceneItems = (sc: PlacedScene) => [...(sc.lines ?? []), ...(sc.entries ?? 
   ...(sc.items ?? []), ...(sc.steps ?? []), ...(sc.rings ?? []), ...(sc.chart?.points ?? []), ...(sc.chat?.msgs ?? []),
   ...(sc.sides ?? []).flatMap((sd) => sd.items), ...(sc.notes ?? []), ...(sc.places ?? []), ...(sc.receipt?.items ?? []),
   ...(sc.receipt?.total ? [sc.receipt.total] : []), ...(sc.receipt?.stamp ? [sc.receipt.stamp] : []),
-  ...(sc.dots ? [sc.dots] : []), ...(sc.beats ?? []), ...(sc.parts ?? [])].map((x) => x.f);
+  ...(sc.dots ? [sc.dots] : []), ...(sc.beats ?? []), ...(sc.parts ?? []), ...(sc.folder ? [sc.folder] : [])].map((x) => x.f);
 const SIDE_SIZES = new Set<SideSize>(['sm', 'md', 'lg']);
 const txt = (v: unknown, n: number) => {
   if (typeof v !== 'string') return '';
@@ -267,7 +267,7 @@ export const MotionEditPro: React.FC<ProProps> = (p) => {
     const floats: PlacedScene[] = [];
     for (const raw of arr(p.direction?.scenes).slice(0, 16)) {
       const kind = String(raw.kind);
-      if (!['build', 'timeline', 'collage', 'card', 'compare', 'checklist', 'steps', 'ring', 'chart', 'chat', 'split', 'annotate', 'map', 'receipt', 'dots', 'stick', 'breakdown'].includes(kind)) continue;
+      if (!['build', 'timeline', 'collage', 'card', 'compare', 'checklist', 'steps', 'ring', 'chart', 'chat', 'split', 'annotate', 'map', 'receipt', 'dots', 'stick', 'breakdown', 'folder'].includes(kind)) continue;
       const float = kind === 'card' && raw.style === 'float';
       const s = onBeat(fr(cue(raw.at as string | number, -1)));
       // a float card may open the video (under the hook title); full-screen scenes wait for the hook to end
@@ -355,6 +355,11 @@ export const MotionEditPro: React.FC<ProProps> = (p) => {
         sc.beats = arr(raw.beats).slice(0, 6).map((b) => ({ f: at(b.at), pose: (STICK_POSES.has(String(b.pose)) ? b.pose : 'stand') as StickPose, say: txt(b.say, 40) || undefined }))
           .sort((a, b) => a.f - b.f);
         if (!sc.beats.length) continue;
+      } else if (kind === 'folder') {
+        // a number made visible: N cards fly out of a folder ("30 video", "100 resepi")
+        const total = Math.round(Number(raw.total));
+        if (!Number.isFinite(total) || total < 3) continue;
+        sc.folder = { f: at(raw.at), total: Math.min(40, total), label: txt(raw.label, 18) || undefined };
       } else if (kind === 'breakdown') {
         // the product pulled apart: its parts / ingredients called out around its picture
         sc.parts = arr(raw.parts).slice(0, 6).map((pt) => ({ f: at(pt.at), label: txt(pt.label, 22), sub: txt(pt.sub, 34) || undefined })).filter((pt) => pt.label);
@@ -422,7 +427,7 @@ export const MotionEditPro: React.FC<ProProps> = (p) => {
     // a card shows the picture of the B-roll planned at that moment; a scene or a float card replaces any B-roll under it
     for (const sc of [...scenes, ...floats]) {
       const under = broll.filter((b) => b.s < sc.e && b.e > sc.s);
-      if ((sc.kind === 'card' || sc.kind === 'breakdown') && !sc.image && under.length) sc.image = under[0].src;
+      if ((sc.kind === 'card' || sc.kind === 'breakdown' || sc.kind === 'folder') && !sc.image && under.length) sc.image = under[0].src;
       // a card is one still: a picture card may hold ~9 s, a text-only quote card ~5.5 s (then back to the speaker)
       if (sc.kind === 'card' && sc.style !== 'float') sc.e = Math.min(sc.e, sc.s + fr(sc.image ? 9 : 5.5));
     }
@@ -471,6 +476,32 @@ export const MotionEditPro: React.FC<ProProps> = (p) => {
       if (top < 0) continue;
       banners.push({ s, e, tag: txt(raw.tag, 12) || 'TERKINI', text, ticker: txt(raw.ticker, 90) || undefined, top: Math.round(top) });
     }
+    // glass chips (the reference set's frosted UI pills): a list / steps / CTA popping in over the speaker, in the band
+    // above the face (else under it, above the captions); never with a scene, side words, a banner or a card up there
+    const chipsList: PlacedChips[] = [];
+    for (const raw of arr((p.direction as Record<string, unknown> | null | undefined)?.chips).slice(0, 2)) {
+      const s = fr(cue(raw.at as string | number, -1));
+      if (s < 0 || s <= hookEnd || inScene(s) || (ctaStart >= 0 && s >= ctaStart - fr(1.5))) continue;
+      const items = arr(raw.items).slice(0, 4).map((it) => ({ f: Math.max(s, fr(cue(it.at as string | number, s / fps))), text: txt(it.text, 32), emoji: emojiOf(it.emoji) }))
+        .filter((it) => it.text).sort((a, b) => a.f - b.f);
+      if (!items.length) continue;
+      let e = raw.to !== undefined ? fr(cue(raw.to as string | number, items[items.length - 1].f / fps + 2.5)) : items[items.length - 1].f + fr(2.5);
+      e = Math.min(Math.max(e, items[items.length - 1].f + fr(1.5)), s + fr(9), ctaStart >= 0 ? ctaStart : last);
+      const nextScene = scenes.find((x) => x.s > s);
+      if (nextScene && e > nextScene.s) e = nextScene.s;
+      if (e - s < fr(1.5) || chipsList.some((x) => s < x.e + 6 && e > x.s - 6) || sides.some((x) => s < x.e && e > x.s) || banners.some((x) => s < x.e && e > x.s)
+        || floats.some((x) => s < x.e && e > x.s) || broll.some((x) => s < x.e + 4 && e > x.s - 4)) continue;
+      const title = txt(raw.title, 30) || undefined;
+      const stackH = (title ? 44 : 0) + items.length * 90;
+      const near = faces.filter((x) => x.t >= s / fps - 0.3 && x.t <= e / fps + 0.3);
+      const fTop = near.length ? Math.min(...near.map((x) => x.y)) * 1920 : 760;
+      const fBot = near.length ? Math.max(...near.map((x) => x.y + x.h)) * 1920 : 1100;
+      const capTop = cap.on ? capCenter - 150 : 1650;
+      const top = fTop - 50 - stackH >= 250 ? Math.max(250, fTop - 50 - stackH) : fBot + 40 + stackH <= capTop ? fBot + 40 : -1;
+      if (top < 0) continue;
+      chipsList.push({ s, e, title, items, top: Math.round(top), align: chipsList.length % 2 ? 'right' : 'left' });
+    }
+
     // ── the speaker cut-out (props.cutouts): text behind the speaker, spotlight, speaker sticker over a scene ──
     const cuts = (p.cutouts ?? []).map((c) => ({ src: c.src, s: Math.round(c.s * fps), e: Math.round(c.e * fps), top: c.top })).filter((c) => c.src && c.e > c.s + 2);
     const covered = (s: number, e: number) => cuts.some((c) => c.s <= s && c.e >= e);
@@ -581,7 +612,8 @@ export const MotionEditPro: React.FC<ProProps> = (p) => {
 
     const capH = cap.style === 'tiktok' ? 220 : 250;
     const slots = layoutEdit(placed, {
-      faces, fps, hookEnd, pips: [...pips, ...blocks.map((b) => ({ s: b.s, e: b.e })), ...sides.map((x) => ({ s: x.s, e: x.e })), ...floats.map((x) => ({ s: x.s, e: x.e }))],
+      faces, fps, hookEnd, pips: [...pips, ...blocks.map((b) => ({ s: b.s, e: b.e })), ...sides.map((x) => ({ s: x.s, e: x.e })), ...floats.map((x) => ({ s: x.s, e: x.e })),
+        ...chipsList.map((x) => ({ s: x.s, e: x.e }))],
       labels: broll.filter((b) => b.layout === 'full' && b.label).map((b) => ({ s: b.s - 9, e: b.e })),
       captions: cap.on ? { a: capCenter - capH / 2, b: capCenter + capH / 2 } : null,
       zoomAt: (s, e) => Math.max(1, ...zooms.filter((z) => z.s < e && z.e > s).map((z) => z.k)),
@@ -680,7 +712,7 @@ export const MotionEditPro: React.FC<ProProps> = (p) => {
       const hit = (s: number, e: number) => heads.some((h) => s < h.e + 4 && e > h.s - 4);
       const drop = <T extends { s: number; e: number }>(xs: T[]) => { for (let i = xs.length - 1; i >= 0; i--) if (hit(xs[i].s, xs[i].e)) xs.splice(i, 1); };
       for (let i = broll.length - 1; i >= 0; i--) if (!broll[i].must && hit(broll[i].s, broll[i].e)) broll.splice(i, 1); // ingredient pictures stay
-      drop(scenes); drop(floats); drop(sides); drop(banners); drop(placed); drop(behinds); drop(spots); drop(blocks);
+      drop(scenes); drop(floats); drop(sides); drop(banners); drop(placed); drop(behinds); drop(spots); drop(blocks); drop(chipsList);
       for (let i = smashes.length - 1; i >= 0; i--) if (hit(smashes[i].f, smashes[i].f + 12)) smashes.splice(i, 1);
       for (let i = focus.length - 1; i >= 0; i--) if (hit(focus[i].f, focus[i].f + 22)) focus.splice(i, 1);
     }
@@ -715,6 +747,7 @@ export const MotionEditPro: React.FC<ProProps> = (p) => {
     });
     floats.forEach((x, k) => sfx.push(...sfxFor('fact', x.s, style, vseed + 140 + k)));
     sides.forEach((x, k) => sfx.push(...sfxFor('headline', x.words[0].f, style, vseed + 120 + k)));
+    chipsList.forEach((c, k) => c.items.forEach((it, j) => sfx.push(...sfxFor('chip', it.f, style, vseed + 460 + k * 7 + j))));
     crashes.forEach((c, k) => sfx.push(...sfxFor('bigword', c.f, style, vseed + 41 + k)));
     focus.forEach((x, k) => sfx.push(...sfxFor('bigword', x.f, style, vseed + 191 + k)));
     smashes.forEach((x, k) => sfx.push(...sfxFor('stamp', x.f, style, vseed + 261 + k)));
@@ -732,6 +765,7 @@ export const MotionEditPro: React.FC<ProProps> = (p) => {
       if (sc.receipt?.stamp) sfx.push(...sfxFor('stamp', sc.receipt.stamp.f, style, vseed + 350 + k));
       // round 5 scenes / line effects
       if (sc.dots) sfx.push(...sfxFor('counter', sc.dots.f + 4, style, vseed + 360 + k));
+      if (sc.folder) { sfx.push(...sfxFor('point', sc.folder.f, style, vseed + 430 + k)); sfx.push(...sfxFor('counter', sc.folder.f + 8, style, vseed + 440 + k)); }
       (sc.beats ?? []).forEach((b, j) => { if (j > 0 || b.say) sfx.push(...sfxFor(b.pose === 'shock' ? 'stamp' : 'note', b.f, style, vseed + 370 + k * 7 + j)); });
       (sc.parts ?? []).forEach((pt, j) => sfx.push(...sfxFor('point', pt.f, style, vseed + 390 + k * 7 + j)));
       (sc.lines ?? []).forEach((l, j) => {
@@ -748,6 +782,7 @@ export const MotionEditPro: React.FC<ProProps> = (p) => {
       ...broll.map((x) => [x.s, x.e] as [number, number]), ...floats.map((x) => [x.s, x.e] as [number, number]),
       ...sides.map((x) => [x.s, x.e] as [number, number]), ...banners.map((x) => [x.s, x.e] as [number, number]),
       ...blocks.map((x) => [x.s, x.e] as [number, number]), ...behinds.map((x) => [x.s, x.e] as [number, number]),
+      ...chipsList.map((x) => [x.s, x.e] as [number, number]),
       ...placed.filter((pl) => pl.it.t === 'fact' || pl.it.zone === 'top').map((pl) => [pl.s, pl.e] as [number, number]),
     ];
     const pin = p.hook?.text && (p.direction as { hook_pin?: boolean } | null | undefined)?.hook_pin === true
@@ -764,7 +799,7 @@ export const MotionEditPro: React.FC<ProProps> = (p) => {
     })();
 
     return {
-      heads, look, faces, placed, slots, zooms, broll, covers, pin, pinBusy, scenes, floats, sides, banners, focus, tilts, smashes, cuts, behinds, spots, shakes, flashes, breaks, confetti, cutFrames, bumps, crashes, punches, whips, sfx, hookEnd, ctaStart, ctaBand,
+      heads, look, faces, placed, slots, zooms, broll, covers, pin, pinBusy, chipsList, scenes, floats, sides, banners, focus, tilts, smashes, cuts, behinds, spots, shakes, flashes, breaks, confetti, cutFrames, bumps, crashes, punches, whips, sfx, hookEnd, ctaStart, ctaBand,
       pages: cap.on ? toPages(words, Math.min(6, Math.max(1, capLook ? CAP_LOOKS[capLook].maxWords : cap.maxWords || 3))) : [],
     };
   }, [p.words, p.overlays, p.zooms, p.hook, p.facts, p.rehook, p.cta, p.broll, p.cover, p.faces, p.headlines, p.cuts, p.hookSfx, p.keywords, p.music, p.musicBpm,
@@ -928,6 +963,7 @@ export const MotionEditPro: React.FC<ProProps> = (p) => {
                 return near.length >= 2 ? Math.min(...near.map((x) => x.y)) * 1920 : null;
               })()} /> : null))}
         {plan.floats.map((fc, i) => (frame >= fc.s && frame < fc.e ? <FloatCard key={`fc${i}`} sc={fc} frame={frame} look={look} /> : null))}
+        {plan.chipsList.map((c, i) => (frame >= c.s && frame < c.e ? <AbsoluteFill key={`ch${i}`} style={{ pointerEvents: 'none' }}><GlassChips chips={c} frame={frame} look={look} /></AbsoluteFill> : null))}
         {plan.banners.map((b, i) => (frame >= b.s && frame < b.e
           ? <NewsBanner key={`nb${i}`} tag={b.tag} text={b.text} ticker={b.ticker} d={frame - b.s} out={interpolate(frame, [b.e - 6, b.e], [1, 0], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' })}
               top={b.top} face={look.display} /> : null))}

@@ -223,6 +223,8 @@ export type EditInput = {
     /** "🎙️ Suara sahaja": other pictures over the clip's voice (lib/clipper-cover) — stock B-roll or the client's own videos;
      *  `cover` = the shots the Studio preview showed (made on its words), else made by the plan */
     visual?: { mode: VisualMode; own: OwnClip[]; roll: number; cover?: CoverRef };
+    /** Studio "Tajuk hook kekal di atas": true / false (unset = the clip's own pick) */
+    hook_pin?: boolean;
   };
 };
 

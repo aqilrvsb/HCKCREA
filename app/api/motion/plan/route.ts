@@ -35,7 +35,7 @@ async function clipCover(input: EditInput | undefined, words: PlanWord[], deadli
 async function clipCaptionPlan(input: EditInput, words: PlanWord[], duration: number, deadline: number) {
   // the clip's seed (render route) makes "AI pilih" the same look the Studio preview showed
   const seed = Number.isInteger(input.clip?.seed) ? (input.clip!.seed as number) : Math.floor(Math.random() * 2 ** 32);
-  const picks = clipPicks(seed, input.locks?.captionLook);
+  const picks = clipPicks(seed, input.locks?.captionLook, input.clip?.hook_pin);
   const polish = input.clip?.polish !== false && input.captions !== false;
   // the polish the preview made (keyword colours, zooms, the required headlines), moved onto this render's words;
   // afresh when it doesn't fit or there was none — the headlines are made even with the keyword polish off
@@ -224,6 +224,8 @@ export async function POST(req: Request) {
     // already went to the director)
     if (input?.clip) {
       if (input.clip.hook_sec && plan.hook) plan.hook = { ...plan.hook, to: input.clip.hook_sec };
+      // the client's pinned-hook choice overrides the director's
+      if (typeof input.clip.hook_pin === "boolean" && plan.direction) plan.direction = { ...plan.direction, hook_pin: input.clip.hook_pin };
       const ov = input.clip.overlay;
       if (ov && ov.style !== "ai" && plan.headlines?.length) {
         const heads = plan.headlines;

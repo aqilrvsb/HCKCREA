@@ -7,7 +7,7 @@ import { costFor, motionStart, newPlanToken, round2, siteUrl, type EditInput } f
 import { LOCK_CAPTION_LOOKS, type LockCaptionLook, type MotionLocks } from "@/lib/motion-manual";
 import { CLIPPER_JOB_TAB, CLIPPER_TAB, MAX_RENDER_CLIPS, clipContext, clipSourceKey, clipperYoutubeAuth, type ClipperAnalysis } from "@/lib/clipper";
 import {
-  cleanParts, clipFlash, clipKey, clipSeed, coverSig, partsOverlap, stitchedWords, type ClipPart, hookSecOf, hookTo, overlayNoteOf, overlaySig, overlayStyleOf, ownClipsOf, previewWords, rollOf, visualModeOf,
+  cleanParts, clipFlash, clipKey, hookPinBool, hookPinOf, clipSeed, coverSig, partsOverlap, stitchedWords, type ClipPart, hookSecOf, hookTo, overlayNoteOf, overlaySig, overlayStyleOf, ownClipsOf, previewWords, rollOf, visualModeOf,
   type CoverRef, type PolishRef, type TLine,
 } from "@/lib/clipper-preview";
 import { HEADLINE_VERSION } from "@/lib/motion-headline";
@@ -99,6 +99,8 @@ export async function POST(req: Request) {
   const roll = rollOf(s.visual?.roll);
   if (visualMode === "own" && !ownClips.length) return NextResponse.json({ error: "Upload sekurang-kurangnya satu video anda untuk \"Suara + video saya\"." }, { status: 400 });
   const csig = coverSig(visualMode, ownClips, roll);
+  // "Tajuk hook kekal di atas": on / off (auto = each clip's own pick)
+  const hookPin = hookPinBool(hookPinOf(s.hook_pin));
   const covers = ((job as any).metadata?.preview_covers ?? {}) as Record<string, Record<string, CoverRef>>;
   const music = s.music === true;
   const sfx = s.sfx !== false;
@@ -256,6 +258,7 @@ export async function POST(req: Request) {
         ...(c.brollFix.length ? { broll_fix: c.brollFix } : {}),
         ...(clipContext(a, c.start, c.end) ? { topic: clipContext(a, c.start, c.end) } : {}),
         ...(hookOn && hookSec ? { hook_sec: hookSec } : {}),
+        ...(hookOn && typeof hookPin === "boolean" ? { hook_pin: hookPin } : {}),
         ...(osig ? { overlay: { style: overlayStyle, note: overlayNote, ready: !!variant?.headlines?.length } } : {}),
         // the pictures over the voice the Studio preview showed (else the plan makes them)
         ...(csig ? { visual: { mode: visualMode, own: ownClips, roll, ...((): { cover?: CoverRef } => {

@@ -111,19 +111,23 @@ const pickBy = <T>(seed: number, salt: number, xs: readonly T[]): T => xs[(Math.
 
 // (the owner's reference looks — editorial twice: the most common look of the 106 references, 2026-12-03)
 const AUTO_LOOKS = ["hormozi", "karaoke", "beast", "popline", "fill", "sweep", "editorial", "editorial", "luxe", "minimal", "pastel"] as const;
-const HOOK_STYLES = ["headline", "slam", "blocks"] as const;
+const HOOK_STYLES = ["headline", "slam", "blocks", "editorial"] as const;
 const FONTS = ["montserrat", "archivo", "anton"] as const;
 
 /** "AI pilih": the clip's caption look, hook style and font — the same in the preview and the render. */
-export function clipPicks(seed: number, captionLook?: string | null) {
+export function clipPicks(seed: number, captionLook?: string | null, hookPin?: boolean) {
   return {
     caption_look: captionLook && captionLook !== "tiktok" ? captionLook : pickBy(seed, 1, AUTO_LOOKS),
     hook_style: pickBy(seed, 2, HOOK_STYLES),
     font: pickBy(seed, 3, FONTS),
-    // the pinned hook title (the reference set's most common hook) on half the clips
-    hook_pin: pickBy(seed, 4, [true, false] as const),
+    // the pinned hook title (the reference set's most common hook): the client's Studio choice, else half the clips
+    hook_pin: typeof hookPin === "boolean" ? hookPin : pickBy(seed, 4, [true, false] as const),
   };
 }
+/** Studio "Tajuk hook kekal di atas": auto (the AI's pick per clip) / on / off → the override for clipPicks. */
+export type HookPinChoice = "auto" | "on" | "off";
+export const hookPinOf = (v: unknown): HookPinChoice => (v === "on" || v === "off" ? v : "auto");
+export const hookPinBool = (c: HookPinChoice): boolean | undefined => (c === "on" ? true : c === "off" ? false : undefined);
 
 // ── stitched clips (2–4 moments of the video in one clip, research 2026-12-03) ──
 /** one moment of a stitched clip (source seconds); a stitched clip plays its parts in order (the first opens on the hook) */
@@ -606,8 +610,10 @@ export function previewProps(o: {
   shots?: PolishShot[];
   /** "Suara sahaja": the pictures over the voice (timeline words) — no speaker on screen, so no face track */
   cover?: CoverShot[];
+  /** the client's pinned-hook choice (undefined = the clip's own pick) */
+  hookPin?: boolean;
 }) {
-  const picks = clipPicks(o.seed, o.captionLook);
+  const picks = clipPicks(o.seed, o.captionLook, o.hookPin);
   const words = o.tl.words.map((w) => ({ w: w.w, t: w.t, e: w.e }));
   return {
     fps: 30, durationInFrames: Math.max(1, Math.floor(o.tl.dur * 30)), video: o.video, words,
