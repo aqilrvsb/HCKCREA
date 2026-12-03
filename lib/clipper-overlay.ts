@@ -34,7 +34,8 @@ async function fillPanels(heads: Head[], topic: string): Promise<Head[]> {
     const tried = h.candidates !== undefined; // searched before with h.query, nothing fit
     const r = await pickHeadlineBroll({ kind: h.kind, text: [h.lead, h.big, h.box].filter(Boolean).join(" "), query: (!tried && h.query) || undefined, topic })
       .catch(() => null);
-    return r && "url" in r ? { ...h, query: r.query, media: r.video ? "video" as const : "photo" as const, candidates: [r.url] } : { ...h, candidates: [] };
+    return r && "url" in r ? { ...h, query: r.query, media: r.video ? "video" as const : "photo" as const, candidates: [r.url] }
+      : { ...h, ...(r?.query ? { query: r.query } : {}), candidates: [] };
   }));
 }
 

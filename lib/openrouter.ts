@@ -135,7 +135,10 @@ export function code28Keys(cache: Record<string, any>): string[] {
 // of time. A pool that fails like that goes to the back of the line for POOL_COOLDOWN_MS; a success puts it back.
 // In-memory per server instance (one Motion job's calls share the instance) — good enough, no DB round trip.
 const POOL_COOLDOWN_MS = 5 * 60_000;
-const POOL_EMPTY = /无可用资源|no available (accounts|channel)|号池|请重试|status_code=50[023]|\b50[023]\b/i;
+// …and a pool that STALLS (no answer until the attempt's own timeout — 2026-12-03: aia hung 45–90 s on every call, so
+// each CLIPPER call, picture check and wording call waited for the hedge, and one layout switch took ~3 min) is just as
+// empty: it goes to the back too. (A hedge's cancelled loser is never recorded, so only a real timeout counts.)
+const POOL_EMPTY = /无可用资源|no available (accounts|channel)|号池|请重试|status_code=50[023]|\b50[023]\b|aborted due to timeout/i;
 const code28Cooling = new Map<number, number>(); // keyIndex → until (epoch ms), this instance
 // Shared across Vercel instances through app_settings rows `code28_cooldown_<i>` = { until }: every Motion step can
 // land on a fresh instance, and the in-memory note alone let each one walk the empty pools again (2026-11-30 20:41–
