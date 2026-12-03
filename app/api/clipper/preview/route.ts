@@ -27,7 +27,8 @@ type Polished = PolishRef & { hv: number; at: number };
 // the polish being made per clip on this instance (job|clip): a second request waits for the same one
 const POLISHING = new Map<string, Promise<Polished>>();
 // the overlay variants being made (job|clip|style|note)
-const VARIANTS = new Map<string, Promise<{ headlines: PolishHeadline[]; at: number }>>();
+type Variant = { headlines: PolishHeadline[]; at: number };
+const VARIANTS = new Map<string, Promise<Variant | undefined>>();
 
 async function transcript(url: string): Promise<TLine[] | null> {
   const hit = TRANSCRIPTS.get(url);
@@ -89,7 +90,7 @@ export async function POST(req: Request) {
   // the polish and the caption corrections side by side: the preview shows the corrected captions (the render
   // applies these same corrections) and no headline carries a misheard word
   const makePolish = (): Promise<Polished> => Promise.all([
-    clipPolish(words.map((w, i) => ({ i, ...w })), end - start, String(b?.title ?? "").replace(/\s+/g, " ").trim().slice(0, 90), Date.now() + 50_000, context),
+    clipPolish(words.map((w, i) => ({ i, ...w })), end - start, String(b?.title ?? "").replace(/\s+/g, " ").trim().slice(0, 90), Date.now() + 90_000, context),
     fixTranscript(words.map((w, i) => ({ i, w: w.w })), context || undefined, language).catch(() => [] as [number, string][]),
     // every ingredient the speaker names gets its picture on that word (required)
     ingredientShots(words, context || String(b?.title ?? ""), { deadline: Date.now() + 70_000 }).catch(() => []),
@@ -116,9 +117,33 @@ export async function POST(req: Request) {
       POLISHING.set(pkey, polishing);
     }
   }
-  const [polished, newFx] = await Promise.all([
+  // the client's overlay choices (Studio "Gaya overlay" / "Arahan overlay"): the headlines in that layout / written
+  // with their instructions — made once per clip and choice (with polish), kept beside the polish for the render.
+  // Made beside the polish: with instructions they don't wait for it (written from the words; the polish's set is only
+  // their fallback), a layout alone moves the polish's set once it is there.
+  const style = overlayStyleOf(b?.overlay?.style);
+  const note = overlayNoteOf(b?.overlay?.note);
+  const sig = overlaySig(style, note);
+  const refFits = !!ref && ref.words.length === words.length && Array.isArray(ref.headlines);
+  let variantP: Promise<Variant | undefined> | undefined;
+  if (sig && b?.polish && words.length >= 8 && (polishing || (refFits && !ref!.variants?.[sig]))) {
+    const vkey = `${pkey}|${sig}`;
+    variantP = VARIANTS.get(vkey);
+    if (!variantP) {
+      const fx0 = new Map(refFits && Array.isArray(ref!.fixes) ? ref!.fixes : []);
+      variantP = overlayHeadlines({
+        base: polishing ? polishing.then((p) => (p.headlines ?? []) as HeadlinePlan[]) : (ref!.headlines ?? []) as HeadlinePlan[],
+        words: words.map((w, i) => ({ i, w: fx0.has(i) ? String(fx0.get(i)) : w.w, t: w.t })), duration: end - start,
+        title: String(b?.title ?? "").replace(/\s+/g, " ").trim().slice(0, 90), context, style, note,
+        hookSec: hookSecOf(b?.overlay?.hook_sec), deadline: Date.now() + 90_000,
+      }).then((h) => ({ headlines: h as PolishHeadline[], at: Date.now() })).catch(() => undefined).finally(() => VARIANTS.delete(vkey));
+      VARIANTS.set(vkey, variantP);
+    }
+  }
+  const [polished, newFx, made] = await Promise.all([
     polishing ?? Promise.resolve(undefined),
     b?.faces && !fx && mediaUrl.startsWith("https://") ? sourceFaces(mediaUrl, start, end) : Promise.resolve(undefined),
+    variantP ?? Promise.resolve(undefined),
   ]);
   let newRef = polished;
   if (newRef || newFx) {
@@ -151,34 +176,17 @@ export async function POST(req: Request) {
   const fixes = new Map(fits && Array.isArray(ref!.fixes) ? ref!.fixes : []);
   const shown = fixes.size ? words.map((w, i) => (fixes.has(i) ? { ...w, w: String(fixes.get(i)) } : w)) : words;
 
-  // the client's overlay choices (Studio "Gaya overlay" / "Arahan overlay"): the headlines in that layout / written
-  // with their instructions — made once per clip and choice (with polish), kept beside the polish for the render
-  const style = overlayStyleOf(b?.overlay?.style);
-  const note = overlayNoteOf(b?.overlay?.note);
-  const sig = overlaySig(style, note);
   let variant = sig && fits ? ref!.variants?.[sig] : undefined;
-  if (sig && fits && !variant && b?.polish) {
-    const vkey = `${pkey}|${sig}`;
-    let making = VARIANTS.get(vkey);
-    if (!making) {
-      making = overlayHeadlines({
-        base: ref!.headlines as HeadlinePlan[], words: shown.map((w, i) => ({ i, w: w.w, t: w.t })), duration: end - start,
-        title: String(b?.title ?? "").replace(/\s+/g, " ").trim().slice(0, 90), context, style, note,
-        hookSec: hookSecOf(b?.overlay?.hook_sec), deadline: Date.now() + 60_000,
-      }).then((h) => ({ headlines: h as PolishHeadline[], at: Date.now() })).finally(() => VARIANTS.delete(vkey));
-      VARIANTS.set(vkey, making);
-    }
-    variant = await making.catch(() => undefined);
-    if (variant) {
-      const { data: cur } = await admin.from("history").select("metadata").eq("id", jobId).maybeSingle();
-      const m = (cur?.metadata as any) ?? {};
-      const prior = (m.previews ?? {})[key] as Polished | undefined;
-      // stored only on the polish it was made from (a newer polish meanwhile: its own variants are made again)
-      if (prior && prior.at === (ref as Polished).at) {
-        const kept = Object.fromEntries(Object.entries({ ...(prior.variants ?? {}), [sig]: variant })
-          .sort((x, y) => (y[1].at ?? 0) - (x[1].at ?? 0)).slice(0, 6));
-        await admin.from("history").update({ metadata: { ...m, previews: { ...(m.previews ?? {}), [key]: { ...prior, variants: kept } } } }).eq("id", jobId);
-      }
+  if (made && fits && !variant) {
+    const { data: cur } = await admin.from("history").select("metadata").eq("id", jobId).maybeSingle();
+    const m = (cur?.metadata as any) ?? {};
+    const prior = (m.previews ?? {})[key] as Polished | undefined;
+    // kept only on the polish it was made from (another server's polish won meanwhile: made again for that one)
+    if (prior && prior.at === (ref as Polished).at) {
+      variant = made;
+      const kept = Object.fromEntries(Object.entries({ ...(prior.variants ?? {}), [sig]: made })
+        .sort((x, y) => (y[1].at ?? 0) - (x[1].at ?? 0)).slice(0, 6));
+      await admin.from("history").update({ metadata: { ...m, previews: { ...(m.previews ?? {}), [key]: { ...prior, variants: kept } } } }).eq("id", jobId);
     }
   }
   // until the variant is made, the AI's set moved into the chosen layout (no new pictures yet)

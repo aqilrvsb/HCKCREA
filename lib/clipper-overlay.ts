@@ -25,12 +25,14 @@ const LAYOUT: Record<HeadKind, string> = {
 
 type Head = HeadlinePlan & { credit?: unknown };
 
-/** A B-roll for every split / pip panel that has none (an "over" made into a panel): the panel's own words → a stock
- *  search → the vision pick, kept on our storage. None found → the look's own surface. */
+/** A B-roll for every split / pip panel that has none — an "over" made into a panel, or one whose search found
+ *  nothing (searched again from the panel's own words, not the query that failed): a stock search → the vision pick,
+ *  kept on our storage. None found → the look's own surface. */
 async function fillPanels(heads: Head[], topic: string): Promise<Head[]> {
   return Promise.all(heads.map(async (h) => {
-    if (h.kind === "over" || h.candidates !== undefined) return h;
-    const r = await pickHeadlineBroll({ kind: h.kind, text: [h.lead, h.big, h.box].filter(Boolean).join(" "), query: h.query || undefined, topic })
+    if (h.kind === "over" || h.candidates?.length) return h;
+    const tried = h.candidates !== undefined; // searched before with h.query, nothing fit
+    const r = await pickHeadlineBroll({ kind: h.kind, text: [h.lead, h.big, h.box].filter(Boolean).join(" "), query: (!tried && h.query) || undefined, topic })
       .catch(() => null);
     return r && "url" in r ? { ...h, query: r.query, media: r.video ? "video" as const : "photo" as const, candidates: [r.url] } : { ...h, candidates: [] };
   }));
@@ -57,6 +59,7 @@ Return ONLY JSON: {"headlines": [{"kind": "over" | "split" | "pip", "at": "wN", 
     temperature: 0.3,
     maxTokens: 1600,
     timeoutMs: 45_000,
+    hedgeAfterMs: 20_000, // a busy pool fails slowly: the next provider starts beside it
     stream: true,
     deadline: o.deadline,
   }).catch(() => null);
@@ -72,8 +75,9 @@ Return ONLY JSON: {"headlines": [{"kind": "over" | "split" | "pip", "at": "wN", 
  *  AI's own set (`base`) moved into the chosen layout; every panel with its B-roll. `base` is returned unchanged when
  *  nothing was chosen. */
 export async function overlayHeadlines(o: {
-  base: HeadlinePlan[]; words: { i: number; w: string; t: number }[]; duration: number; title: string; context: string;
-  style: OverlayStyle; note: string; hookSec?: number; deadline: number;
+  /** the AI's own set — a promise when it is still being made (with instructions it is only the fallback) */
+  base: HeadlinePlan[] | Promise<HeadlinePlan[]>; words: { i: number; w: string; t: number }[]; duration: number; title: string;
+  context: string; style: OverlayStyle; note: string; hookSec?: number; deadline: number;
 }): Promise<HeadlinePlan[]> {
   if (o.style === "ai" && !o.note) return o.base;
   const topic = o.context || o.title;
@@ -84,9 +88,9 @@ export async function overlayHeadlines(o: {
         enrichHeadlines(fresh, topic, o.words).catch(() => fresh),
         spellPairs(fresh, topic, o.deadline + 15_000).catch(() => new Map<string, string>()),
       ]);
-      // the client's own words are never "corrected"
-      return applySpelling(heads, pairs, new Set([o.note]));
+      // the client's own words are never "corrected"; a panel whose search found nothing tries once more from its words
+      return fillPanels(applySpelling(heads, pairs, new Set([o.note])), topic);
     }
   }
-  return fillPanels(styleHeadlines(o.base as Head[], o.style), topic);
+  return fillPanels(styleHeadlines(await o.base as Head[], o.style), topic);
 }

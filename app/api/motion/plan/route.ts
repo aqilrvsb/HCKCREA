@@ -26,11 +26,24 @@ async function clipCaptionPlan(input: EditInput, words: PlanWord[], duration: nu
   // the polish the preview made (keyword colours, zooms, the required headlines), moved onto this render's words;
   // afresh when it doesn't fit or there was none — the headlines are made even with the keyword polish off
   const reused = input.clip?.polish_ref ? reusePolish(input.clip.polish_ref, words) : null;
+  const topicText = input.clip?.topic || input.clip?.title || "";
+  // the client's overlay choice the Studio preview didn't make yet: made here — with their instructions the headlines
+  // are written again beside the polish (the AI's own set is only their fallback, not searched for pictures first)
+  const ov = input.clip?.overlay;
+  const ovTodo = !!ov && !ov.ready && (ov.style !== "ai" || !!ov.note);
+  const polishing = !reused || !reused.headlines.length ? clipPolish(words, duration, input.clip?.title ?? "", deadline, input.clip?.topic ?? "") : Promise.resolve(null);
+  const noted = ovTodo && ov!.note
+    ? overlayHeadlines({
+      base: polishing.then((p) => (p?.headlines ?? reused?.headlines ?? []) as HeadlinePlan[]), words, duration, title: input.clip?.title ?? "",
+      context: topicText, style: ov!.style, note: ov!.note, hookSec: input.clip?.hook_sec, deadline,
+    }).catch(() => null)
+    : Promise.resolve(null);
   // the ingredient pictures the preview showed (pinned) — else found now, beside the polish
-  const [fresh, ingFresh] = await Promise.all([
-    !reused || !reused.headlines.length ? clipPolish(words, duration, input.clip?.title ?? "", deadline, input.clip?.topic ?? "") : Promise.resolve(null),
+  const [fresh, ingFresh, notedHeads] = await Promise.all([
+    polishing,
     reused?.hasShots ? Promise.resolve(null)
       : ingredientShots(words, input.clip?.topic || input.clip?.title || "", { deadline: deadline + 15_000 }).catch(() => [] as IngredientShot[]),
+    noted,
   ]);
   const shots = reused?.hasShots ? reused.shots
     : (ingFresh ?? []).map((s) => ({ at: s.at, to: s.to, label: s.label, query: s.query, candidates: s.candidates }));
@@ -40,22 +53,18 @@ async function clipCaptionPlan(input: EditInput, words: PlanWord[], duration: nu
   const zooms = !polish ? [] : reused?.zooms.length ? reused.zooms : fresh?.zooms ?? [];
   // fresh headlines (no Studio preview to reuse): their pictures and their spelling check side by side, like the preview
   const freshHeads = fresh?.headlines ?? [];
-  const topicText = input.clip?.topic || input.clip?.title || "";
-  // the client's overlay choice the Studio preview didn't make yet: made here (with their instructions the headlines are
-  // written again — the AI's own set isn't searched for pictures first)
-  const ov = input.clip?.overlay;
-  const ovTodo = !!ov && !ov.ready && (ov.style !== "ai" || !!ov.note);
   // (headlines reused from an older preview still pass the final text check: no vulgar word on screen)
-  let picked = reused?.headlines.length ? applySpelling(reused.headlines, new Map<string, string>())
-    : ovTodo && ov!.note ? freshHeads
+  let picked = notedHeads?.length ? notedHeads
+    : reused?.headlines.length ? applySpelling(reused.headlines, new Map<string, string>())
     : await Promise.all([
       enrichHeadlines(freshHeads, topicText, words).catch(() => freshHeads),
       spellPairs(freshHeads, topicText, deadline + 15_000).catch(() => new Map<string, string>()),
     ]).then(([heads, pairs]) => applySpelling(heads, pairs));
-  if (ovTodo) {
+  // a layout alone (or instructions that failed): the set moved into it, every panel with its picture
+  if (ovTodo && !notedHeads?.length) {
     const base = picked;
     picked = await overlayHeadlines({
-      base: base as HeadlinePlan[], words, duration, title: input.clip?.title ?? "", context: topicText, style: ov!.style, note: ov!.note,
+      base: base as HeadlinePlan[], words, duration, title: input.clip?.title ?? "", context: topicText, style: ov!.style, note: "",
       hookSec: input.clip?.hook_sec, deadline: Math.max(deadline, Date.now() + 50_000),
     }).catch(() => base as HeadlinePlan[]);
   }
@@ -154,7 +163,7 @@ export async function POST(req: Request) {
   }
   // CLIPPER "captions" mode: no director — the clip, its hook and the captions
   if (input?.clip?.mode === "captions") {
-    const plan = await clipCaptionPlan(input, words, duration, t0 + 60_000);
+    const plan = await clipCaptionPlan(input, words, duration, t0 + 90_000);
     const { data: cur } = await admin.from("history").select("metadata").eq("id", id).maybeSingle();
     await admin.from("history").update({
       metadata: { ...(cur?.metadata || {}), stage: "render", plan: { hook: plan.hook, words: words.length, director: plan.director, direction: plan.direction,

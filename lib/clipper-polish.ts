@@ -26,6 +26,9 @@ Return ONLY JSON: {"keywords": [{"i": n, "color": "...", "emoji"?: "…"}], "zoo
     temperature: 0.3,
     maxTokens: 2600,
     timeoutMs: 45_000,
+    // a busy pool fails slowly (~30 s "no free account"): the next provider starts beside it after 20 s, so the polish
+    // still lands (2026-12-03: one slow pool + a 50 s budget left every preview with fallback headlines, no colours)
+    hedgeAfterMs: 20_000,
     stream: true,
     deadline,
   }).catch(() => null);
