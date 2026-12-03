@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
-import { getRunningHubConfig } from "@/lib/settings";
+import { hostUpload } from "@/lib/upload-host";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -61,70 +61,12 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: e?.message || "Read failed" }, { status: 400 });
   }
 
-  // Forward to RunningHub
-  const cfg = await getRunningHubConfig();
-  if (!cfg.key || !cfg.uploadUrl) {
-    return NextResponse.json(
-      { error: "RunningHub not configured (hc_rh_key / hc_rh_upload missing)" },
-      { status: 500 }
-    );
-  }
-
-  const ext = contentType.split("/")[1] || "png";
-  const fd = new FormData();
-  fd.append("file", blob, `image.${ext}`);
-
-  let rhJson: any = null;
+  // our own storage (B2) first, RunningHub only as the fallback (lib/upload-host) — the RunningHub key was deleted on
+  // 2026-12-03 ("API Key不存在") and every upload through it failed
   try {
-    const res = await fetch(cfg.uploadUrl, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${cfg.key}` },
-      body: fd,
-    });
-    const text = await res.text();
-    try {
-      rhJson = JSON.parse(text);
-    } catch {
-      rhJson = { raw: text };
-    }
-    if (!res.ok) {
-      return NextResponse.json(
-        { error: `RunningHub HTTP ${res.status}`, detail: rhJson },
-        { status: 502 }
-      );
-    }
+    const url = await hostUpload(blob, contentType, { userId: user.id, kind: "image" });
+    return NextResponse.json({ ok: true, url });
   } catch (e: any) {
-    return NextResponse.json(
-      { error: `RunningHub fetch failed: ${e?.message || "network"}` },
-      { status: 502 }
-    );
+    return NextResponse.json({ error: e?.message || "Upload gagal" }, { status: 502 });
   }
-
-  // Extension expects { code: 0, data: { download_url } }
-  if (rhJson?.code !== 0 && rhJson?.code !== 200) {
-    return NextResponse.json(
-      {
-        // RunningHub puts the reason in `msg` (e.g. "API Key不存在" = invalid key)
-        error: `RunningHub error: ${rhJson?.message || rhJson?.msg || "unknown"}`,
-        detail: rhJson,
-      },
-      { status: 502 }
-    );
-  }
-
-  const url =
-    rhJson?.data?.download_url ||
-    rhJson?.data?.url ||
-    rhJson?.data?.fileUrl ||
-    rhJson?.data?.file_url ||
-    null;
-
-  if (!url) {
-    return NextResponse.json(
-      { error: "RunningHub returned no URL", detail: rhJson },
-      { status: 502 }
-    );
-  }
-
-  return NextResponse.json({ ok: true, url });
 }

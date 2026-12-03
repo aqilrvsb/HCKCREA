@@ -8,7 +8,7 @@ import {
   extractTikTokProductId,
   extractShopeeProductId,
 } from "@/lib/scraper";
-import { getRunningHubConfig } from "@/lib/settings";
+import { hostUpload } from "@/lib/upload-host";
 
 export const runtime = "nodejs";
 // Up to 5 TikHub retries with backoff = ~15s, plus RH upload ~5s, plus
@@ -77,28 +77,11 @@ export async function POST(req: Request) {
     // Crun.ai / GeminiGen can fetch it reliably (TikTok / Shopee CDN URLs
     // sometimes block hot-link requests from Crun's region).
     try {
-      const rhCfg = await getRunningHubConfig();
-      if (rhCfg.key && rhCfg.uploadUrl) {
-        const imgRes = await fetch(hostedImageUrl, {
-          signal: AbortSignal.timeout(20_000),
-        });
-        if (imgRes.ok) {
-          const blob = await imgRes.blob();
-          const fd = new FormData();
-          fd.append("file", blob, "scraped.jpg");
-          const upRes = await fetch(rhCfg.uploadUrl, {
-            method: "POST",
-            headers: { Authorization: `Bearer ${rhCfg.key}` },
-            body: fd,
-          });
-          const upJson: any = await upRes.json().catch(() => null);
-          const rhUrl =
-            upJson?.data?.download_url ||
-            upJson?.data?.url ||
-            upJson?.data?.fileUrl ||
-            null;
-          if (upRes.ok && rhUrl) hostedImageUrl = rhUrl;
-        }
+      // our own storage first, RunningHub as the fallback (lib/upload-host)
+      const imgRes = await fetch(hostedImageUrl, { signal: AbortSignal.timeout(20_000) });
+      if (imgRes.ok) {
+        const blob = await imgRes.blob();
+        hostedImageUrl = await hostUpload(blob, blob.type || "image/jpeg", { userId: user.id, kind: "image" });
       }
     } catch {
       // Best-effort — fall back to the original CDN URL if RunningHub

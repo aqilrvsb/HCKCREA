@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
-import { getRunningHubConfig } from "@/lib/settings";
+import { hostUpload } from "@/lib/upload-host";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -32,14 +32,6 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Invalid URL" }, { status: 400 });
   }
 
-  const rhCfg = await getRunningHubConfig();
-  if (!rhCfg.key || !rhCfg.uploadUrl) {
-    return NextResponse.json(
-      { error: "RunningHub not configured" },
-      { status: 500 }
-    );
-  }
-
   try {
     const imgRes = await fetch(url, { signal: AbortSignal.timeout(20_000) });
     if (!imgRes.ok) {
@@ -49,26 +41,9 @@ export async function POST(req: Request) {
       );
     }
     const blob = await imgRes.blob();
-    const fd = new FormData();
-    fd.append("file", blob, "rehost.jpg");
-    const upRes = await fetch(rhCfg.uploadUrl, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${rhCfg.key}` },
-      body: fd,
-    });
-    const upJson: any = await upRes.json().catch(() => null);
-    const rhUrl =
-      upJson?.data?.download_url ||
-      upJson?.data?.url ||
-      upJson?.data?.fileUrl ||
-      null;
-    if (!upRes.ok || !rhUrl) {
-      return NextResponse.json(
-        { error: "RunningHub upload failed" },
-        { status: 502 }
-      );
-    }
-    return NextResponse.json({ ok: true, url: rhUrl });
+    // our own storage first, RunningHub as the fallback (lib/upload-host)
+    const hosted = await hostUpload(blob, blob.type || "image/jpeg", { userId: user.id, kind: "image" });
+    return NextResponse.json({ ok: true, url: hosted });
   } catch (e: any) {
     return NextResponse.json(
       { error: e?.message || "Rehost failed" },
