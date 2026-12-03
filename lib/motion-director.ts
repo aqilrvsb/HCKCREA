@@ -966,6 +966,8 @@ export async function directEdit(opts: {
       },
       ...(end ? { deadline: end - ENRICH_RESERVE } : {}),
       stream: true,
+      // every attempt (provider, ok / error, ms) in chat_usage — a failed client video shows which provider did what
+      logFeature: "motion_director",
     });
     if (!r.ok || !r.content) { lastErr = r.error || "empty"; continue; }
     try { raw = extractJson(r.content); director = `${r.provider ?? "?"}/${r.model ?? "?"}`; } catch (e: any) { lastErr = e?.message || "invalid"; }

@@ -48,9 +48,11 @@ export type Provider = "openrouter" | "grsai" | "dragon" | "code28" | "toapis";
 export const asProvider = (p: unknown): Provider =>
   p === "grsai" || p === "dragon" || p === "code28" || p === "toapis" ? p : "openrouter";
 /** Relays over a pool of upstream Claude accounts (Kiro): a stalled request is rescued by sending the same model again.
- *  ToAPIs' (cheap) claude-sonnet-5-5 is one too (2026-12-03: same msg_011Che… ids as code28; with thinking on it
- *  burned all 2600 tokens and returned an empty answer after ~30 s) — it gets reasoning_effort "none" like the others. */
+ *  ToAPIs is treated the same: its claude-sonnet-5-5 thinks by default and, on a long prompt, often spends all of
+ *  max_tokens thinking and answers EMPTY (2026-12-03: whichever backend a call lands on decides — "none", "low",
+ *  thinking disabled all hit-and-miss, "low" + temperature → 400). The fix is the short leash (TOAPIS_LEASH_MS). */
 const POOLED_PROVIDERS = new Set<Provider>(["dragon", "code28", "toapis"]);
+const TOAPIS_LEASH_MS = 15_000;
 /** Per-attempt cap on a pooled relay when the caller gives none (8k tokens of Sonnet 5.5 finish well inside it). */
 const POOLED_DEFAULT_TIMEOUT_MS = 150_000;
 
@@ -64,7 +66,9 @@ export type ChatUsageFeature =
   | "auto_only"
   // CLIPPER: the caption polish (keywords / zooms / headlines) and the client's overlay instructions
   | "clipper_polish"
-  | "clipper_overlay";
+  | "clipper_overlay"
+  // Motion / CLIPPER-style: the director's edit plan (the call whose failure fails a client's video)
+  | "motion_director";
 
 type CascadeAttempt = {
   provider: Provider;
@@ -469,7 +473,11 @@ async function runCascade(
         : { ...r, provider: slot.provider, model: slot.model }))
       .catch((e: any): ChatResult => ({ ok: false, error: e?.message || "call failed" }));
 
-  if (!o.hedgeAfterMs) {
+  // ToAPIs' Claude answers a good request in ~4 s, but some of its backends ignore "thinking off" and spend the whole
+  // max_tokens thinking (2026-12-03: 3 of 5 polish calls, ~40 s each, an EMPTY answer, still billed). Once it has had
+  // TOAPIS_LEASH_MS, the next provider starts alongside it — in every call, hedged or not (first usable answer wins).
+  const leashOf = (slot: ProviderSlot) => (slot.provider === "toapis" ? TOAPIS_LEASH_MS : undefined);
+  if (!o.hedgeAfterMs && !slots.some((s) => leashOf(s))) {
     let lastError = o.fallbackError;
     for (const slot of slots) {
       if (end - Date.now() < MIN_ATTEMPT_MS) return { ok: false, error: `deadline reached (${lastError})` };
@@ -523,7 +531,9 @@ async function runCascade(
         lastError = r.error || lastError;
         launch(); // a failure brings the next model in right away
       });
-      if (next < queue.length) timer = setTimeout(launch, o.hedgeAfterMs);
+      // the caller's hedge, or ToAPIs' shorter leash (an unhedged call otherwise waits for the attempt to fail)
+      const wait = Math.min(o.hedgeAfterMs || Infinity, leashOf(slot) ?? Infinity);
+      if (next < queue.length && Number.isFinite(wait)) timer = setTimeout(launch, wait);
     };
     launch();
   });

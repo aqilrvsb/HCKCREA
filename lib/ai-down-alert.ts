@@ -1,11 +1,27 @@
 import { createAdminClient } from "@/lib/supabase/admin";
 
-// Motion / CLIPPER's AI editor (Claude Sonnet 5.5, model_motion: code28 first, DragonAPI as fallback) failed on every
+// Motion / CLIPPER's AI editor (Claude Sonnet 5.5, model_motion — the admin's chain, code28 first) failed on every
 // model it has — no GRSAI stand-in any more (lib/openrouter.ts NO_AUTO_FALLBACK), so the client's video stops with an
 // error and its credit comes back. The admins get one WhatsApp about it (at most every 30 min), so an empty balance is
 // topped up at once instead of being found days later.
 const KEY = "ai_down_alert";
 const EVERY_MS = 30 * 60_000;
+
+const SITES: Record<string, { name: string; site: string }> = {
+  code28: { name: "code28", site: "code28.ccwu.cc" },
+  dragon: { name: "DragonAPI", site: "newapi.dragon3api.com" },
+  toapis: { name: "ToAPIs", site: "toapis.com" },
+  grsai: { name: "GRSAI", site: "grsai.com" },
+  openrouter: { name: "OpenRouter", site: "openrouter.ai" },
+};
+/** The model_motion chain's providers in order (each once), e.g. code28 → ToAPIs → DragonAPI. */
+async function motionChain(admin: ReturnType<typeof createAdminClient>): Promise<{ name: string; site: string }[]> {
+  const { data } = await admin.from("app_settings").select("value").eq("key", "model_motion").maybeSingle();
+  const v = (typeof data?.value === "string" ? JSON.parse(data.value) : data?.value) as { main?: { provider?: string }; fallbacks?: { provider?: string }[] } | null;
+  const names = [v?.main?.provider, ...(v?.fallbacks ?? []).map((f) => f?.provider)].filter((p): p is string => !!p && !!SITES[p]);
+  const out = [...new Set(names)].map((p) => SITES[p]);
+  return out.length ? out : [SITES.code28, SITES.dragon];
+}
 
 export async function alertAiDown(where: string, error: string): Promise<void> {
   try {
@@ -16,15 +32,18 @@ export async function alertAiDown(where: string, error: string): Promise<void> {
     const err = String(error || "").replace(/\s+/g, " ").slice(0, 300);
     await admin.from("app_settings").upsert({ key: KEY, value: { at: new Date().toISOString(), where, error: err }, category: "system",
       updated_at: new Date().toISOString() });
+    // the providers Motion / CLIPPER actually run on (admin's model_motion chain), not a fixed list
+    const chain = await motionChain(admin);
     const { notifyAdmins } = await import("@/lib/whatsapp");
     await notifyAdmins([
-      "⚠️ *PeningLab: AI editor (Claude — code28 + DragonAPI) GAGAL*",
+      `⚠️ *PeningLab: AI editor (Claude — ${chain.map((c) => c.name).join(" → ")}) GAGAL*`,
       "",
       `Di: ${where}`,
       `Ralat: ${err}`,
       "",
-      "Video klien sedang GAGAL (kredit dipulangkan) — kedua-dua code28 dan DragonAPI tidak menjawab.",
-      "Semak baki code28 (code28.ccwu.cc) dan DragonAPI (newapi.dragon3api.com), dan top up.",
+      `Video klien sedang GAGAL (kredit dipulangkan) — ${chain.map((c) => c.name).join(", ")} semua tidak menjawab.`,
+      `Semak baki ${chain.map((c) => `${c.name} (${c.site})`).join(", ")}, dan top up.`,
+      "Butiran setiap cubaan: admin → Usage Chat (feature motion_director / clipper_polish).",
     ].join("\n"));
   } catch (e: any) {
     console.error("alertAiDown failed:", e?.message || e);
@@ -34,7 +53,7 @@ export async function alertAiDown(where: string, error: string): Promise<void> {
 // A relay refused our key (balance out / key disabled) but the cascade carried on to the next provider, so videos
 // still work — on the dearer one. One WhatsApp per provider at most every 3 h, so it gets topped up.
 const PROVIDER_LABEL: Record<string, { name: string; site: string; fallback: string }> = {
-  code28: { name: "code28", site: "code28.ccwu.cc", fallback: "DragonAPI (lebih mahal)" },
+  code28: { name: "code28", site: "code28.ccwu.cc", fallback: "ToAPIs / DragonAPI (lebih mahal)" },
 };
 export async function alertProviderKeyRefused(provider: string, error: string): Promise<void> {
   const label = PROVIDER_LABEL[provider];
