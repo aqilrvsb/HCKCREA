@@ -556,7 +556,9 @@ def _hf_chunk_frames(total: int) -> int:
     return 30 * max(HF_MIN_CHUNK_SEC, math.ceil(total / (30 * HF_MAX_CHUNKS)))
 
 
-@app.function(image=hf_render_image, cpu=4.0, memory=(4096, 8192), timeout=900, volumes={JOBS_ROOT: JOBS},
+# A chunk's Chrome captures frames one after another: it used ~0.5 core and ≤ 1.5 GiB (modal_hfbench.py, 2026-12-03,
+# same 36-s clip, cold): requesting 1 core (bursting to 4) rendered as fast as 4 / 8 cores at ~1/4 of the chunk bill.
+@app.function(image=hf_render_image, cpu=(1.0, 4.0), memory=(2048, 8192), timeout=900, volumes={JOBS_ROOT: JOBS},
               scaledown_window=IDLE_CHUNK, max_containers=MAX_CHUNKS)
 def hf_chunk(job: str, idx: int) -> dict:
     """Render chunk `idx` of a job's HyperFrames plan (waits for the plan to land on the Volume)."""
