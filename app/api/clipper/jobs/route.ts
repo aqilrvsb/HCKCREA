@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { motionCheck, type MotionProgress } from "@/lib/motion";
-import { CLIPPER_JOB_TAB, CLIPPER_TAB, settleClipperJob } from "@/lib/clipper";
+import { CLIPPER_JOB_TAB, CLIPPER_TAB, clipSourceKey, settleClipperJob } from "@/lib/clipper";
 
 // GET /api/clipper/jobs?project_id= — the client's CLIPPER analyses (newest first). Pending ones are checked on
 // Modal and settled right here, so the list updates within seconds of the director finishing.
@@ -49,9 +49,35 @@ export async function GET(req: Request) {
       (renders[j] ??= []).push({ id: r.id, status: r.status, url: r.output_url ?? null, title: r.prompt || "Klip", start: r.clipper?.start ?? null });
     }
   }
+  // ── originality guard: every moment of the same source video the client already rendered (any analysis of it),
+  //    so the Studio can warn before a clip reuses one (TikTok "unoriginal content") ──
+  type Used = { start: number; end: number; parts?: { start: number; end: number }[]; at: string; job: string };
+  const usedBySource: Record<string, Used[]> = {};
+  const keyOfJob = new Map<string, string>();
+  for (const r of (fresh ?? []) as any[]) { const k = clipSourceKey(r.metadata); if (k) keyOfJob.set(r.id, k); }
+  if (keyOfJob.size) {
+    const { data: all } = await admin.from("history").select("status, created_at, metadata->clipper")
+      .eq("user_id", user.id).eq("tab", CLIPPER_TAB).neq("status", "failed").order("created_at", { ascending: false }).limit(1500);
+    const rows2 = (all ?? []) as any[];
+    // renders of analyses not on this page: their source key from the render (newer) or their analysis row
+    const missing = [...new Set(rows2.filter((r) => r.clipper?.job_id && !r.clipper?.source_key && !keyOfJob.has(r.clipper.job_id)).map((r) => r.clipper.job_id))].slice(0, 200);
+    if (missing.length) {
+      const { data: js } = await admin.from("history").select("id, metadata->source, metadata->analysis->video_id, metadata->analysis->media_url").in("id", missing);
+      for (const j of (js ?? []) as any[]) { const k = clipSourceKey({ source: j.source, analysis: { video_id: j.video_id, media_url: j.media_url } }); if (k) keyOfJob.set(j.id, k); }
+    }
+    for (const r of rows2) {
+      const c = r.clipper;
+      const k = c?.source_key || keyOfJob.get(c?.job_id);
+      if (!k || !Number.isFinite(Number(c?.start)) || !Number.isFinite(Number(c?.end))) continue;
+      (usedBySource[k] ??= []).push({ start: Number(c.start), end: Number(c.end), ...(Array.isArray(c.parts) && c.parts.length >= 2 ? { parts: c.parts } : {}),
+        at: r.created_at, job: String(c.job_id || "") });
+    }
+  }
   return NextResponse.json({
     jobs: (fresh ?? []).map((r: any) => ({
       renders: renders[r.id] ?? [],
+      // moments of this video already rendered (this analysis or another one of the same video), newest first
+      used: (usedBySource[keyOfJob.get(r.id) ?? ""] ?? []).slice(0, 300),
       id: r.id,
       status: r.status,
       stage: progress[r.id]?.stage ?? r.metadata?.stage ?? null,

@@ -13,7 +13,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Check, ChevronDown, Copy, Download, Flame, Link2, Loader2, Play, Plus, Radio, ScissorsLineDashed, Search, Square, Trash2, Upload, X } from "lucide-react";
 import ClipPreview, { ClipBrollEditor, ClipCaptionEditor, brollFixFor, type BrollFix, type CapFix } from "./clipper-preview";
-import { MAX_OWN_CLIPS, clipKey, clipLength, clipParts, isStitched, ownClipsOf, overlayNoteOf, overlaySig, type ClipPart, type OverlayStyle, type OwnClip, type VisualMode } from "@/lib/clipper-preview";
+import { MAX_OWN_CLIPS, clipKey, clipLength, clipParts, isStitched, partsOverlap, ownClipsOf, overlayNoteOf, overlaySig, type ClipPart, type OverlayStyle, type OwnClip, type VisualMode } from "@/lib/clipper-preview";
 import { uploadOwn } from "@/lib/upload-own";
 import { LOCK_CAPTION_LOOKS } from "@/lib/motion-manual";
 import { uploadImage } from "@/lib/upload-image";
@@ -72,6 +72,8 @@ type Job = {
     media_url?: string | null; heatmap: { start: number; end: number; value: number }[]; summary: string; clips: Clip[]; caption_source?: string;
   } | null;
   renders: Render[];
+  /** originality guard: moments of this video already rendered (this analysis or another one of the same video) */
+  used?: { start: number; end: number; parts?: ClipPart[]; at: string; job: string }[];
 };
 
 const THEME = { primary: "#a855f7", soft: "rgba(168,85,247,0.35)", faint: "rgba(168,85,247,0.08)", gradient: "linear-gradient(135deg,#a855f7,#ec4899)" };
@@ -457,6 +459,31 @@ export default function ClipperTab({ projectId }: { projectId?: string }) {
     editClip(i, { [which]: v } as Partial<Clip>);
   };
   const selClips = clips.filter((_, i) => pickSet.has(i));
+  // ── originality guard (TikTok "unoriginal content"): how much of each clip was already rendered, and ticked clips
+  //    that share moments with each other ──
+  const usedOf = (c: Clip) => {
+    const len = Math.max(1, clipLength(c));
+    let max = 0, full = 0;
+    for (const u of job?.used ?? []) {
+      const r = partsOverlap(c, u) / len;
+      if (r > max) max = r;
+      if (r >= 0.9) full++;
+    }
+    return { pct: Math.round(max * 100), full };
+  };
+  const clashes: [number, number][] = [];
+  {
+    const sel = clips.map((c, i) => ({ c, i })).filter(({ i }) => pickSet.has(i));
+    for (let a = 0; a < sel.length; a++) for (let b = a + 1; b < sel.length; b++) if (partsOverlap(sel[a].c, sel[b].c) > 1) clashes.push([sel[a].i, sel[b].i]);
+  }
+  // keep the stronger clip of every overlapping pair
+  const dropClashes = () => {
+    if (!job) return;
+    const drop = new Set<number>();
+    for (const [a, b] of clashes) if (!drop.has(a) && !drop.has(b)) drop.add(clips[a].score >= clips[b].score ? b : a);
+    setPicked((p) => ({ ...p, [job.id]: [...pickSet].filter((i) => !drop.has(i)) }));
+    setJobMsg({ text: `${drop.size} klip yang bertindih dibuang dari pilihan — setiap klip kini momen berbeza.` });
+  };
   const selSec = selClips.reduce((a, c) => a + Math.ceil(clipLength(c)), 0);
   const estimate = rate ? Math.round(selSec * rate * 100) / 100 : null;
   const renderOf = (c: Clip) => job?.renders.filter((r) => r.start !== null && Math.abs((r.start as number) - c.start) < 0.05) ?? [];
@@ -1160,6 +1187,17 @@ export default function ClipperTab({ projectId }: { projectId?: string }) {
                               </span>
                             )}
                             {c.flash && <span className="text-[10px] font-bold" style={{ color: THEME.primary }} title="Dibuka dengan ayat paling padu (cold open)">⚡ cold open</span>}
+                            {((u) => (u.full > 0 ? (
+                              <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded-md" style={{ background: "rgba(245,158,11,0.15)", color: "#f59e0b" }}
+                                title="Momen ini dah pernah dijana (analisa ini atau analisa lain video yang sama). Post klip sama berulang kali boleh dikira unoriginal oleh TikTok — guna 🎙️ Suara + B-roll atau pilih momen lain.">
+                                ♻️ Dah dijana {u.full}×
+                              </span>
+                            ) : u.pct >= 30 ? (
+                              <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded-md" style={{ background: "rgba(245,158,11,0.12)", color: "#f59e0b" }}
+                                title="Sebahagian momen klip ini dah digunakan dalam klip yang dah dijana">
+                                ⚠️ {u.pct}% momen dah digunakan
+                              </span>
+                            ) : null))(usedOf(c))}
                             {c.visual && (
                               <span className="text-[10px] text-[var(--color-text-muted)]" title={c.visual.note ? `AI tengok klip: ${c.visual.note}` : "AI tengok 6 frame klip ini"}>
                                 👁 Visual {c.visual.score}/10{c.visual.note ? ` · ${c.visual.note}` : ""}
@@ -1251,6 +1289,15 @@ export default function ClipperTab({ projectId }: { projectId?: string }) {
               </div>
               {clips.length > 0 && (
                 <div className="sticky bottom-3 z-10 space-y-1.5">
+                    {clashes.length > 0 && (
+                      <div className="flex items-center gap-2 px-3 py-2 rounded-xl text-[11px] font-bold shadow-lg"
+                        style={{ background: "var(--color-bg)", border: "1px solid rgba(245,158,11,0.6)", color: "#f59e0b" }}>
+                        <span className="flex-1">⚠️ {clashes.length} pasang klip yang ditanda berkongsi momen yang sama — TikTok boleh anggap unoriginal.</span>
+                        <button type="button" onClick={dropClashes} className="shrink-0 px-2.5 py-1 rounded-lg text-white text-[11px] font-extrabold" style={{ background: "#f59e0b" }}>
+                          Buang yang bertindih
+                        </button>
+                      </div>
+                    )}
                     {jobMsg && (
                       <div className="flex items-start gap-2 px-3 py-2 rounded-xl text-[11px] font-bold shadow-lg"
                         style={{ background: "var(--color-bg)", border: `1px solid ${jobMsg.err ? "rgba(239,68,68,0.6)" : THEME.soft}`, color: jobMsg.err ? "#f87171" : THEME.primary }}>

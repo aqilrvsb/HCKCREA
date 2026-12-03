@@ -5,9 +5,9 @@ import { isTabAllowedForUser } from "@/lib/partner-tab-gate";
 import { priceFor, refundReserved, reserveCredit } from "@/lib/deduct";
 import { costFor, motionStart, newPlanToken, round2, siteUrl, type EditInput } from "@/lib/motion";
 import { LOCK_CAPTION_LOOKS, type LockCaptionLook, type MotionLocks } from "@/lib/motion-manual";
-import { CLIPPER_JOB_TAB, CLIPPER_TAB, MAX_RENDER_CLIPS, clipContext, clipperYoutubeAuth, type ClipperAnalysis } from "@/lib/clipper";
+import { CLIPPER_JOB_TAB, CLIPPER_TAB, MAX_RENDER_CLIPS, clipContext, clipSourceKey, clipperYoutubeAuth, type ClipperAnalysis } from "@/lib/clipper";
 import {
-  cleanParts, clipFlash, clipKey, clipSeed, coverSig, stitchedWords, type ClipPart, hookSecOf, hookTo, overlayNoteOf, overlaySig, overlayStyleOf, ownClipsOf, previewWords, rollOf, visualModeOf,
+  cleanParts, clipFlash, clipKey, clipSeed, coverSig, partsOverlap, stitchedWords, type ClipPart, hookSecOf, hookTo, overlayNoteOf, overlaySig, overlayStyleOf, ownClipsOf, previewWords, rollOf, visualModeOf,
   type CoverRef, type PolishRef, type TLine,
 } from "@/lib/clipper-preview";
 import { HEADLINE_VERSION } from "@/lib/motion-headline";
@@ -174,6 +174,19 @@ export async function POST(req: Request) {
   }).filter((c: { len: number }) => c.len >= 3 && c.len <= 120);
   if (!clips.length) return NextResponse.json({ error: "Pilih sekurang-kurangnya satu klip (3–120 saat)." }, { status: 400 });
 
+  // originality guard: the moments of this video the client already rendered (any analysis of it) — a clip mostly on
+  // them gets a notice (not blocked: a new look on the same moment can be on purpose)
+  const sourceKey = clipSourceKey((job as any).metadata);
+  let reused = 0;
+  if (sourceKey) {
+    const { data: prev } = await admin.from("history").select("metadata->clipper").eq("user_id", user.id).eq("tab", CLIPPER_TAB)
+      .neq("status", "failed").order("created_at", { ascending: false }).limit(1500);
+    const same = ((prev ?? []) as any[]).map((r) => r.clipper).filter((c) => c && (c.source_key === sourceKey || c.job_id === job.id));
+    for (const c of clips) {
+      const len = Math.max(1, c.len);
+      if (same.some((u) => partsOverlap(c, { start: Number(u.start), end: Number(u.end), parts: Array.isArray(u.parts) ? u.parts : undefined }) / len >= 0.6)) reused++;
+    }
+  }
   const rate = await priceFor(user.id, "motion", "motion");
   // admin debugging only: Modal keeps the job folder (props.json + assets) so a render can be inspected afterwards
   const keepJob = s.debug_keep === true
@@ -272,7 +285,7 @@ export async function POST(req: Request) {
       metadata: {
         feature: "motion-edit", model: "clipper", stage: "queued", rate, reserved: estimate, input, plan_token: planToken, aspectRatio: "9:16",
         renderer: "hyperframes",
-        clipper: { job_id: job.id, start: c.start, end: c.end, ...(c.parts ? { parts: c.parts } : {}), title: c.title, hook: c.hook, mode, frame, source_title: a.title ?? null,
+        clipper: { job_id: job.id, ...(sourceKey ? { source_key: sourceKey } : {}), start: c.start, end: c.end, ...(c.parts ? { parts: c.parts } : {}), title: c.title, hook: c.hook, mode, frame, source_title: a.title ?? null,
           ...(osig ? { overlay: osig } : {}), ...(hookOn && hookSec ? { hook_sec: hookSec } : {}), ...(csig ? { visual: visualMode } : {}),
           ...(style ? { style: style.name, style_id: style.id } : {}) },
       },
@@ -344,6 +357,10 @@ export async function POST(req: Request) {
     total += estimate;
   }));
   if (!ids.length) return NextResponse.json({ error: `Gagal mula render${failed.length ? `: ${failed.join(", ")}` : ""}.` }, { status: 502 });
-  return NextResponse.json({ ok: true, ids, estimate: round2(total), failed,
-    ...(skipped > 0 ? { skipped, notice: `Kredit tidak cukup untuk ${skipped} klip lagi — yang lain sedang dijana.` } : {}) });
+  const notices = [
+    skipped > 0 ? `Kredit tidak cukup untuk ${skipped} klip lagi — yang lain sedang dijana.` : "",
+    reused > 0 ? `♻️ ${reused} klip guna momen yang dah pernah dijana — elak post sama berulang (TikTok "unoriginal content"); guna 🎙️ Suara + B-roll atau momen lain.` : "",
+  ].filter(Boolean);
+  return NextResponse.json({ ok: true, ids, estimate: round2(total), failed, ...(skipped > 0 ? { skipped } : {}), ...(reused > 0 ? { reused } : {}),
+    ...(notices.length ? { notice: notices.join(" ") } : {}) });
 }

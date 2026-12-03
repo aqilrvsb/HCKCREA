@@ -69,6 +69,8 @@ export type ChatUsageFeature =
   | "clipper_overlay"
   // CLIPPER "Suara sahaja": the stock searches for the pictures over the voice
   | "clipper_cover"
+  // CLIPPER: the director picking clips from a long video, and its two judges
+  | "clipper_director"
   // Motion / CLIPPER-style: the director's edit plan (the call whose failure fails a client's video)
   | "motion_director";
 

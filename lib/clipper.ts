@@ -421,6 +421,21 @@ function partsOf(ls: Line[], partSec = 1500, overlap = 60): { a: number; b: numb
   return out;
 }
 
+/** One source video's identity across analyses (the originality guard): the YouTube id, else the source link / our
+ *  copy of the upload — the same video analysed twice shares it. */
+export function clipSourceKey(meta: { source?: { type?: string; url?: string } | null; analysis?: { video_id?: string | null; media_url?: string | null } | null } | null | undefined): string {
+  const vid = meta?.analysis?.video_id;
+  if (vid) return `yt:${vid}`;
+  const u = String(meta?.source?.url || meta?.analysis?.media_url || "").trim();
+  if (!u) return "";
+  try {
+    const x = new URL(u);
+    return `${x.hostname.replace(/^www\./, "")}${x.pathname}`.toLowerCase().slice(0, 300);
+  } catch {
+    return u.slice(0, 300);
+  }
+}
+
 /** A new clip that reuses a moment already taken (any real overlap — a shared half-second at a boundary is fine). */
 export function overlapsTaken(c: { start: number; end: number; parts?: ClipPart[] }, taken: { start: number; end: number; parts?: ClipPart[] }[]): boolean {
   return taken.some((t) => partsOverlap(c, t) > 0.5);
@@ -501,9 +516,13 @@ JSON only.`;
         temperature: 0.4,
         maxTokens: parts.length > 1 ? 8000 : 10000,
         timeoutMs: parts.length > 1 ? 150_000 : 200_000,
+        // a stalled pool (code28 held one for 125 s, then 524) must not hold the analysis: the next provider starts
+        // beside it after 60 s (a healthy answer streams well inside that)
+        hedgeAfterMs: 60_000,
         stream: true,
         validate: (c) => { try { return Array.isArray(extractJson(c)?.clips); } catch { return false; } },
         ...(partDeadline ? { deadline: partDeadline } : {}),
+        logFeature: "clipper_director",
       });
       if (!r.ok || !r.content) continue;
       try {
@@ -593,9 +612,11 @@ Return ONLY JSON: {"clips": [{"c": "C…", "verdict": "ok" | "fix" | "reject", "
     // ~100 tokens a verdict: up to 60 candidates (a 50-clip pick) fit
     maxTokens: Math.min(12_000, 2000 + clips.length * 140),
     timeoutMs: 150_000,
+    hedgeAfterMs: 45_000,
     stream: true,
     validate: (c) => { try { return Array.isArray(extractJson(c)?.clips); } catch { return false; } },
     ...(deadline ? { deadline: deadline - 8_000 } : {}),
+    logFeature: "clipper_director",
   }).then((r) => {
     if (!r.ok || !r.content) return null;
     try {
