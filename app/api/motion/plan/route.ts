@@ -167,7 +167,9 @@ export async function POST(req: Request) {
     const { data: cur } = await admin.from("history").select("metadata").eq("id", id).maybeSingle();
     await admin.from("history").update({
       metadata: { ...(cur?.metadata || {}), stage: "render", plan: { hook: plan.hook, words: words.length, director: plan.director, direction: plan.direction,
-        keywords: plan.keywords.length, zooms: plan.zooms.length, ms: Date.now() - t0 } },
+        keywords: plan.keywords.length, zooms: plan.zooms.length, ms: Date.now() - t0,
+        // the overlays as rendered (layout : punch : picture or not) — admin can see the client's overlay choice landed
+        heads: plan.headlines.map((h) => `${h.kind}:${h.big}:${(h as { candidates?: string[] }).candidates?.[0] ? "pic" : "none"}`.slice(0, 60)) } },
     }).eq("id", id);
     return NextResponse.json({ ok: true, plan: { ...plan, fixes: [] } });
   }

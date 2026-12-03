@@ -31,6 +31,10 @@ Return ONLY JSON: {"keywords": [{"i": n, "color": "...", "emoji"?: "…"}], "zoo
     hedgeAfterMs: 20_000,
     stream: true,
     deadline,
+    // an answer that isn't the polish JSON (a relay that spent its tokens thinking returns nothing usable) counts as
+    // that provider failing, so the next one is tried instead of the clip falling back to generic headlines
+    validate: (c) => { try { const j = extractJson(c); return Array.isArray(j?.keywords) || Array.isArray(j?.headlines); } catch { return false; } },
+    logFeature: "clipper_polish",
   }).catch(() => null);
   if (!r?.ok || !r.content) return fallback();
   let raw: any = null;

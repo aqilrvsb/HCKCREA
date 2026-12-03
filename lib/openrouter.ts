@@ -59,7 +59,10 @@ const POOLED_DEFAULT_TIMEOUT_MS = 150_000;
 export type ChatUsageFeature =
   | "ugc_custom_idea"
   | "auto_with_idea"
-  | "auto_only";
+  | "auto_only"
+  // CLIPPER: the caption polish (keywords / zooms / headlines) and the client's overlay instructions
+  | "clipper_polish"
+  | "clipper_overlay";
 
 type CascadeAttempt = {
   provider: Provider;

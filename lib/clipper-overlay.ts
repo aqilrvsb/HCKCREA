@@ -62,6 +62,8 @@ Return ONLY JSON: {"headlines": [{"kind": "over" | "split" | "pip", "at": "wN", 
     hedgeAfterMs: 20_000, // a busy pool fails slowly: the next provider starts beside it
     stream: true,
     deadline: o.deadline,
+    validate: (c) => { try { return Array.isArray(extractJson(c)?.headlines); } catch { return false; } },
+    logFeature: "clipper_overlay",
   }).catch(() => null);
   if (!r?.ok || !r.content) return null;
   let raw: any = null;
