@@ -29,9 +29,13 @@ import {
 } from './scenesKit';
 import { AnnotateBody, ChatBody, SplitBody, SwapText, type ChatMsg, type ChatStyle, type Note, type SplitSide } from './scenesMore';
 import { MapBody, ReceiptBody, type MapPlace, type ReceiptItem } from './scenesMap';
+import {
+  BG_PLUS, BlobsBackground, BreakdownBody, DotsBody, LINE_ENTER_PLUS, ParticleBurst, ParticlesBackground, StickBody, TrailEchoes, lineEnterPlus, sceneEnterPlus, shakeLine,
+  type BgPlus, type BreakPart, type DotsSpec, type EnterPlus, type LineEnterPlus, type StickBeat,
+} from './fxKit';
 
 export type Tone = 'white' | 'yellow' | 'green' | 'red' | 'blue' | 'accent' | 'black';
-export type Bg = 'dark' | 'red' | 'accent' | 'paper' | 'cork' | 'yellow' | 'blue' | KitBg | 'burst' | 'style';
+export type Bg = 'dark' | 'red' | 'accent' | 'paper' | 'cork' | 'yellow' | 'blue' | KitBg | 'burst' | 'style' | BgPlus;
 
 /** This video's style colours and surface (MotionEditPro sets them from the look before drawing a frame). */
 let PAL = { bg: '#121517', ink: '#ffffff', light: false };
@@ -40,8 +44,8 @@ export const setStyleSurface = (p: { bg: string; ink: string; light: boolean } |
   PAL = p ?? { bg: '#121517', ink: '#ffffff', light: false };
   TEX = texture ?? 'none';
 };
-export type LineFx = 'strike' | 'marker' | 'count' | Mark | 'sparkle' | 'roll' | 'extrude' | 'shine';
-export type LineEnter = 'slam' | 'slide' | 'swap' | TextEnter;
+export type LineFx = 'strike' | 'marker' | 'count' | Mark | 'sparkle' | 'roll' | 'extrude' | 'shine' | 'particles' | 'shake';
+export type LineEnter = 'slam' | 'slide' | 'swap' | TextEnter | LineEnterPlus;
 export type PlacedLine = { f: number; text: string; tone?: Tone; box?: 'yellow' | 'black' | 'white' | 'accent' | 'none'; size?: 'sm' | 'md' | 'lg' | 'xl'; enter?: LineEnter; fx?: LineFx; emoji?: string;
   /** swap: the words the slot rolls through before it lands on `text` */
   options?: string[] };
@@ -49,10 +53,11 @@ export type PlacedEntry = { f: number; date: string; lines: string[]; tone?: Ton
 export type PlacedSticker = { f: number; text: string; sub?: string; kind: 'note' | 'strip' | 'burst' | 'tag'; tone?: Tone };
 export type PlacedBar = { f: number; label: string; value: string; tone?: Tone };
 export type CardStyle = 'polaroid' | 'article' | 'float' | 'phone';
-export type SceneEnter = 'cut' | 'push' | 'zoom' | 'whip' | 'wipe' | 'rise' | 'iris' | 'tear';
+export type SceneEnter = 'cut' | 'push' | 'zoom' | 'whip' | 'wipe' | 'rise' | 'iris' | 'tear' | EnterPlus;
 export type { ChartPoint, CheckItem, Ring, Step, ChatMsg, ChatStyle, Note, SplitSide, MapPlace, ReceiptItem };
 export type PlacedScene = {
-  kind: 'build' | 'timeline' | 'collage' | 'card' | 'compare' | 'checklist' | 'steps' | 'ring' | 'chart' | 'chat' | 'split' | 'annotate' | 'map' | 'receipt'; s: number; e: number; bg: Bg;
+  kind: 'build' | 'timeline' | 'collage' | 'card' | 'compare' | 'checklist' | 'steps' | 'ring' | 'chart' | 'chat' | 'split' | 'annotate' | 'map' | 'receipt'
+    | 'dots' | 'stick' | 'breakdown'; s: number; e: number; bg: Bg;
   heading?: string; kicker?: string; title?: string; caption?: string; image?: string;
   /** card look; a float card sits over the speaker (no background) at `top`, scaled by `scale` */
   style?: CardStyle; source?: string; date?: string; badge?: string; highlight?: string[]; top?: number; scale?: number;
@@ -73,6 +78,14 @@ export type PlacedScene = {
   places?: MapPlace[];
   /** receipt: printed items, the total, a stamp */
   receipt?: { items: ReceiptItem[]; total?: ReceiptItem; stamp?: { f: number; text: string } };
+  /** map: a route draws between the places, in the order they're said */
+  route?: boolean;
+  /** dots: an icon array — `hit` of `total` light up */
+  dots?: DotsSpec;
+  /** stick: the stick figure's beats (pose + what it says) */
+  beats?: StickBeat[];
+  /** breakdown: the parts called out around the product's picture */
+  parts?: BreakPart[];
 };
 export type SideSize = 'sm' | 'md' | 'lg';
 export type PlacedSide = { s: number; e: number; words: { f: number; text: string; tone?: Tone; size?: SideSize }[]; align: 'left' | 'right' | 'center' };
@@ -94,7 +107,7 @@ export const toneColor = (t: Tone | undefined, look: Look, accent: string): stri
 
 const BG_COLOR: Record<Bg, string> = {
   dark: '#121517', red: '#EF4B4F', accent: '#222', paper: '#E9E0CC', cork: '#8C6B4B', yellow: '#FFD93B', blue: '#2F7BFF',
-  notebook: '#FBF8EF', chalk: '#1E3A2F', grid: '#F5F6F1', gradient: '#160F2E', burst: '#E23B3B', style: '#121517',
+  notebook: '#FBF8EF', chalk: '#1E3A2F', grid: '#F5F6F1', gradient: '#160F2E', burst: '#E23B3B', style: '#121517', blobs: '#150F2C', particles: '#0E1218',
 };
 const bgColor = (bg: Bg, accent: string) => (bg === 'accent' ? accent : bg === 'style' ? PAL.bg : BG_COLOR[bg]);
 const KIT_BGS = new Set<string>(['notebook', 'chalk', 'grid', 'gradient']);
@@ -125,7 +138,8 @@ const SceneTexture: React.FC<{ f: number; light: boolean; accent: string }> = ({
   return null;
 };
 
-export const SceneBg: React.FC<{ bg: Bg; f: number; accent: string }> = ({ bg, f, accent }) => {
+export const SceneBg: React.FC<{ bg: Bg; f: number; accent: string; seed?: number }> = ({ bg, f, accent, seed = 7 }) => {
+  if (BG_PLUS.has(bg)) return <>{bg === 'blobs' ? <BlobsBackground f={f} accent={accent} seed={seed} /> : <ParticlesBackground f={f} accent={accent} seed={seed} />}<SceneTexture f={f} light={false} accent={accent} /></>;
   if (KIT_BGS.has(bg)) return <><KitBackground bg={bg as KitBg} f={f} accent={accent} /><SceneTexture f={f} light={lightBg(bg)} accent={accent} /></>;
   if (bg === 'burst') return <><BurstBackground f={f} color={accent} /><SceneTexture f={f} light={false} accent={accent} /></>;
   const base = bgColor(bg, accent);
@@ -224,7 +238,7 @@ const lineLayout = (l: PlacedLine, face: Look['display'], boost: number, wrap: b
   let size = Math.max(30, Math.min(est, Math.floor((est * (W - 150 - (boxed ? est * 0.36 : 0))) / Math.max(1, textWidth(fitText, face, est)))));
   let rows: string[] = [full];
   const words = full.split(' ').filter(Boolean);
-  const plain = !(l.enter && TEXT_ENTERS.has(l.enter)) && l.enter !== 'swap' && l.fx !== 'roll' && l.fx !== 'count' && l.fx !== 'strike' && l.fx !== 'shine';
+  const plain = !(l.enter && TEXT_ENTERS.has(l.enter)) && l.enter !== 'swap' && l.enter !== 'trail' && l.fx !== 'roll' && l.fx !== 'count' && l.fx !== 'strike' && l.fx !== 'shine';
   if (wrap && plain && words.length >= 2 && l.size !== 'sm' && size < base * 0.8) {
     let best: { a: string; b: string; w: number } | null = null;
     for (let i = 1; i < words.length; i++) {
@@ -287,9 +301,13 @@ const Line: React.FC<{ l: PlacedLine; frame: number; look: Look; accent: string;
   const bh = size * 1.02 * rows.length + (box ? size * 0.08 : 0);
   const markColor = lightBg(bg) ? '#F2443F' : '#FFD93B';
   const es = l.emoji ? interpolate(d - 2, [0, 6], [0, 1], { ...clamp, easing: Easing.out(Easing.back(2.2)) }) : 0;
+  const plus = l.enter && LINE_ENTER_PLUS.has(l.enter) ? (l.enter as LineEnterPlus) : null;
+  const shook = l.fx === 'shake' ? shakeLine(d) : undefined;
   return (
-    <div style={{ display: 'flex', justifyContent: 'center', ...(textEnter || swap ? (d < 0 ? { opacity: 0 } : {}) : enterStyle(d, (l.enter as 'slam' | 'slide' | undefined) ?? (l.size === 'sm' ? 'slide' : 'slam'))) }}>
-      <span style={{ position: 'relative', display: 'inline-block' }}>
+    <div style={{ display: 'flex', justifyContent: 'center', ...(textEnter || swap ? (d < 0 ? { opacity: 0 } : {}) : plus ? lineEnterPlus(d, plus)
+      : enterStyle(d, (l.enter as 'slam' | 'slide' | undefined) ?? (l.size === 'sm' ? 'slide' : 'slam'))) }}>
+      <span style={{ position: 'relative', display: 'inline-block', ...(shook ? { transform: shook } : {}) }}>
+        {plus === 'trail' && <TrailEchoes text={rows.length > 1 ? rows.join(' ') : text} d={d} style={textStyle} />}
         {mk > 0 && <span style={{ position: 'absolute', left: -size * 0.12, right: -size * 0.12, top: size * 0.1, bottom: size * 0.02, background: '#FFE45C',
           transform: `scaleX(${mk}) rotate(-1.2deg)`, transformOrigin: 'left center', borderRadius: size * 0.06 }} />}
         {swap ? <SwapText text={text} options={swap} d={d} style={textStyle} measure={(t) => textWidth(t, face, size)} />
@@ -300,6 +318,7 @@ const Line: React.FC<{ l: PlacedLine; frame: number; look: Look; accent: string;
           background: '#F2443F', transform: `scaleX(${st}) rotate(-4deg)`, transformOrigin: 'left center', borderRadius: 4, boxShadow: '0 3px 0 rgba(0,0,0,0.3)' }} />}
         {l.fx && MARKS.has(l.fx) && <HandMark mark={l.fx as Mark} w={bw} h={bh} d={d} color={markColor} seed={seed} />}
         {l.fx === 'sparkle' && <Sparkles w={bw} h={bh} d={d} seed={seed} color={lightBg(bg) ? '#F2443F' : '#FFE45C'} />}
+        {l.fx === 'particles' && <ParticleBurst w={bw} h={bh} d={d} seed={seed} colors={[lightBg(bg) ? '#F2443F' : '#FFD93B', look.hi, '#ffffff', '#4FB3FF']} />}
         {l.emoji && es > 0 && (
           // a sticker on the line's top-right corner (beside a centred line it would leave the frame)
           <span style={{ position: 'absolute', right: -Math.min(size, 120) * 0.62, top: -Math.min(size, 120) * 0.55, transform: `scale(${es.toFixed(3)}) rotate(${(12 - (1 - es) * 30).toFixed(1)}deg)` }}>
@@ -489,6 +508,9 @@ export const ScenePro: React.FC<{ sc: PlacedScene; frame: number; look: Look; ac
         })()}
       </div>
     );
+  } else if (sc.kind === 'dots' && sc.dots) {
+    body = <DotsBody dots={sc.dots} frame={frame} look={look} ink={ink} title={sc.heading ?? sc.title}
+      color={sc.dots.tone ? toneColor(sc.dots.tone as Tone, look, accent) : dark ? '#FFD93B' : '#F2443F'} />;
   } else if (sc.kind === 'timeline') {
     body = (
       <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', padding: '0 100px', gap: 30, marginTop: -60 }}>
@@ -638,8 +660,21 @@ export const ScenePro: React.FC<{ sc: PlacedScene; frame: number; look: Look; ac
         {sc.rain && <Rain emoji={sc.rain} f={f} fps={fps} seed={seedOf(`${sc.s}|rain`)} lottie={lottie} />}
         <AbsoluteFill style={{ transform: push, transformOrigin: '50% 50%' }}>
           {sc.kind === 'map'
-            ? <MapBody places={sc.places!} frame={frame} s={sc.s} dark={dark} heading={sc.heading ?? sc.title} face={face} colorOf={colorOf} hi={look.hi} />
+            ? <MapBody places={sc.places!} frame={frame} s={sc.s} dark={dark} heading={sc.heading ?? sc.title} face={face} colorOf={colorOf} hi={look.hi} route={sc.route} />
             : <ReceiptBody title={sc.title ?? sc.heading} items={sc.receipt!.items} total={sc.receipt!.total} stamp={sc.receipt!.stamp} frame={frame} s={sc.s} />}
+        </AbsoluteFill>
+      </AbsoluteFill>
+    );
+  }
+  if ((sc.kind === 'stick' && sc.beats?.length) || (sc.kind === 'breakdown' && sc.parts?.length)) {
+    return (
+      <AbsoluteFill style={sc.enter === 'tear' ? tearClip(f, seedOf(`${sc.s}|tear`)) : sceneEnter(sc.enter, f)}>
+        <SceneBg bg={sc.bg} f={f} accent={accent} seed={seedOf(`${sc.s}|bg`)} />
+        {sc.rain && <Rain emoji={sc.rain} f={f} fps={fps} seed={seedOf(`${sc.s}|rain`)} lottie={lottie} />}
+        <AbsoluteFill style={{ transform: push, transformOrigin: '50% 50%' }}>
+          {sc.kind === 'stick'
+            ? <StickBody beats={sc.beats!} frame={frame} s={sc.s} look={look} ink={ink} accent={dark ? '#FFD93B' : look.hi === '#FFD93B' ? '#111' : look.hi} title={sc.heading ?? sc.title} />
+            : <BreakdownBody parts={sc.parts!} image={sc.image} frame={frame} s={sc.s} look={look} ink={ink} accent={dark ? '#FFD93B' : look.hi} title={sc.heading ?? sc.title} />}
         </AbsoluteFill>
       </AbsoluteFill>
     );
@@ -668,6 +703,8 @@ export const ScenePro: React.FC<{ sc: PlacedScene; frame: number; look: Look; ac
 
 /** How a full-screen scene arrives: a hard cut (the explainer default), a push, a zoom-through or a whip. */
 const sceneEnter = (kind: SceneEnter | undefined, f: number): React.CSSProperties => {
+  const plus = sceneEnterPlus(kind, f, 7);
+  if (plus) return plus;
   if (!kind || kind === 'cut' || f >= 7) return {};
   const p = interpolate(f, [0, 6], [0, 1], { ...clamp, easing: Easing.out(Easing.cubic) });
   if (kind === 'push') return { transform: `translateX(${((1 - p) * W).toFixed(1)}px)` };

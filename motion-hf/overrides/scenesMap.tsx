@@ -41,8 +41,10 @@ export const resolvePlace = (name: string): { states: string[]; pin?: { x: numbe
 
 export type MapPlace = { f: number; name: string; label?: string; tone?: string };
 
-export const MapBody: React.FC<{ places: MapPlace[]; frame: number; s: number; dark: boolean; heading?: string; face: Face; colorOf: (t?: string) => string; hi: string }> =
-  ({ places, frame, s, dark, heading, face, colorOf, hi }) => {
+export const MapBody: React.FC<{ places: MapPlace[]; frame: number; s: number; dark: boolean; heading?: string; face: Face; colorOf: (t?: string) => string; hi: string;
+  /** a route draws from each pinned place to the next (in the order they're said), a dot travelling along it */
+  route?: boolean }> =
+  ({ places, frame, s, dark, heading, face, colorOf, hi, route }) => {
     const f = frame - s;
     const scale = Math.min(1000 / MAP_W, 860 / MAP_H);
     const ox = (W - MAP_W * scale) / 2;
@@ -87,6 +89,35 @@ export const MapBody: React.FC<{ places: MapPlace[]; frame: number; s: number; d
                 style={k > 0.5 ? { filter: `drop-shadow(0 0 10px ${l!.col}88)` } : undefined} />
             );
           })}
+          {route && (() => {
+            // each leg: a curved dashed path that draws on its destination's word, a glowing dot riding its tip
+            const pins = resolved.filter((p) => p.r!.pin);
+            return pins.slice(1).map((p, i) => {
+              const a = pins[i].r!.pin!, b = p.r!.pin!;
+              const d = frame - p.f;
+              if (d < 0) return null;
+              const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+              const dx = b.x - a.x, dy = b.y - a.y;
+              const len = Math.hypot(dx, dy) || 1;
+              const bend = Math.min(160, len * 0.32) * (i % 2 ? -1 : 1);
+              const c = { x: mx - (dy / len) * bend, y: my + (dx / len) * bend };
+              const t = interpolate(d, [0, 22], [0, 1], { ...clamp, easing: Easing.inOut(Easing.cubic) });
+              const at = (u: number) => ({ x: (1 - u) ** 2 * a.x + 2 * (1 - u) * u * c.x + u * u * b.x, y: (1 - u) ** 2 * a.y + 2 * (1 - u) * u * c.y + u * u * b.y });
+              let arc = 0;
+              for (let k = 1; k <= 24; k++) { const p0 = at((k - 1) / 24), p1 = at(k / 24); arc += Math.hypot(p1.x - p0.x, p1.y - p0.y); }
+              const tip = at(t);
+              const col = colorOf(p.tone) || '#FFD93B';
+              return (
+                <g key={`rt${i}`}>
+                  <path d={`M ${a.x} ${a.y} Q ${c.x} ${c.y} ${b.x} ${b.y}`} fill="none" stroke={dark ? 'rgba(0,0,0,0.45)' : 'rgba(0,0,0,0.25)'} strokeWidth={14} strokeLinecap="round"
+                    strokeDasharray={arc} strokeDashoffset={arc * (1 - t)} />
+                  <path d={`M ${a.x} ${a.y} Q ${c.x} ${c.y} ${b.x} ${b.y}`} fill="none" stroke={col} strokeWidth={9} strokeLinecap="round"
+                    strokeDasharray={`${arc * t} ${arc}`} style={{ filter: `drop-shadow(0 0 8px ${col})` }} />
+                  {t < 1 && <circle cx={tip.x} cy={tip.y} r={16} fill="#fff" stroke={col} strokeWidth={7} />}
+                </g>
+              );
+            });
+          })()}
           {resolved.map((p, i) => {
             const d = frame - p.f;
             if (d < 0 || !p.r!.pin) return null;

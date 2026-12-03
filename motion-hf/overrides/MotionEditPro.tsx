@@ -30,6 +30,7 @@ import { BANNER_H, BehindText, FocusLines, NewsBanner, stickerStyle } from './sc
 import { lookFor, type Direction } from './look';
 import { HeadlineBack, HeadlineFront, PANEL, boxColor, headCamera, headClip, overTop, pipDock, variantFor, type HeadKind, type PlacedHeadline } from './headline';
 import { BLOCKS, BLOCK_BOX } from './blocks';
+import { STICK_POSES, type StickPose } from './fxKit';
 import { recordBlock } from '../runtime/collect.js';
 import { ConfettiRain, Flash, shakeOffset, type Impact } from '../../motion/src/effects';
 import { TapeLayer } from '../../motion/src/guard';
@@ -66,10 +67,10 @@ const IMPACT_TYPES = new Set<ItemType>(['bigword', 'stamp', 'price']);
 const CONFETTI_COLORS = (accent: string, second: string) => ['#FFD93B', '#ffffff', accent, second === '#111111' ? '#ff5c8a' : second, '#22c55e', '#38bdf8'];
 
 const TONES = new Set<Tone>(['white', 'yellow', 'green', 'red', 'blue', 'accent', 'black']);
-const BGS = new Set<Bg>(['dark', 'red', 'accent', 'paper', 'cork', 'yellow', 'blue', 'notebook', 'chalk', 'grid', 'gradient', 'burst', 'style']);
-const ENTERS = new Set<SceneEnter>(['cut', 'push', 'zoom', 'whip', 'wipe', 'rise', 'iris', 'tear']);
-const LINE_FX = new Set<LineFx>(['strike', 'marker', 'count', 'circle', 'underline', 'arrow', 'box', 'sparkle', 'roll', 'extrude', 'shine']);
-const LINE_ENTERS = new Set<string>(['slam', 'slide', 'type', 'scramble', 'letters', 'rise', 'outline', 'swap']);
+const BGS = new Set<Bg>(['dark', 'red', 'accent', 'paper', 'cork', 'yellow', 'blue', 'notebook', 'chalk', 'grid', 'gradient', 'burst', 'style', 'blobs', 'particles']);
+const ENTERS = new Set<SceneEnter>(['cut', 'push', 'zoom', 'whip', 'wipe', 'rise', 'iris', 'tear', 'liquid', 'shape', 'flip', 'blinds']);
+const LINE_FX = new Set<LineFx>(['strike', 'marker', 'count', 'circle', 'underline', 'arrow', 'box', 'sparkle', 'roll', 'extrude', 'shine', 'particles', 'shake']);
+const LINE_ENTERS = new Set<string>(['slam', 'slide', 'type', 'scramble', 'letters', 'rise', 'outline', 'swap', 'trail', 'flip', 'drop']);
 const NOTE_MARKS = new Set<string>(['highlight', 'circle', 'underline', 'box']);
 /** One emoji (a pictographic cluster, ≤ 8 code units) or nothing. */
 const emojiOf = (v: unknown) => (typeof v === 'string' && v.length <= 8 && /\p{Extended_Pictographic}/u.test(v) ? v.trim() : undefined);
@@ -77,7 +78,8 @@ const emojiOf = (v: unknown) => (typeof v === 'string' && v.length <= 8 && /\p{E
 const sceneItems = (sc: PlacedScene) => [...(sc.lines ?? []), ...(sc.entries ?? []), ...(sc.stickers ?? []), ...(sc.bars ?? []),
   ...(sc.items ?? []), ...(sc.steps ?? []), ...(sc.rings ?? []), ...(sc.chart?.points ?? []), ...(sc.chat?.msgs ?? []),
   ...(sc.sides ?? []).flatMap((sd) => sd.items), ...(sc.notes ?? []), ...(sc.places ?? []), ...(sc.receipt?.items ?? []),
-  ...(sc.receipt?.total ? [sc.receipt.total] : []), ...(sc.receipt?.stamp ? [sc.receipt.stamp] : [])].map((x) => x.f);
+  ...(sc.receipt?.total ? [sc.receipt.total] : []), ...(sc.receipt?.stamp ? [sc.receipt.stamp] : []),
+  ...(sc.dots ? [sc.dots] : []), ...(sc.beats ?? []), ...(sc.parts ?? [])].map((x) => x.f);
 const SIDE_SIZES = new Set<SideSize>(['sm', 'md', 'lg']);
 const txt = (v: unknown, n: number) => {
   if (typeof v !== 'string') return '';
@@ -265,7 +267,7 @@ export const MotionEditPro: React.FC<ProProps> = (p) => {
     const floats: PlacedScene[] = [];
     for (const raw of arr(p.direction?.scenes).slice(0, 16)) {
       const kind = String(raw.kind);
-      if (!['build', 'timeline', 'collage', 'card', 'compare', 'checklist', 'steps', 'ring', 'chart', 'chat', 'split', 'annotate', 'map', 'receipt'].includes(kind)) continue;
+      if (!['build', 'timeline', 'collage', 'card', 'compare', 'checklist', 'steps', 'ring', 'chart', 'chat', 'split', 'annotate', 'map', 'receipt', 'dots', 'stick', 'breakdown'].includes(kind)) continue;
       const float = kind === 'card' && raw.style === 'float';
       const s = onBeat(fr(cue(raw.at as string | number, -1)));
       // a float card may open the video (under the hook title); full-screen scenes wait for the hook to end
@@ -341,6 +343,22 @@ export const MotionEditPro: React.FC<ProProps> = (p) => {
         sc.places = arr(raw.places).slice(0, 6).map((pl) => ({ f: at(pl.at), name: txt(pl.name, 30), label: txt(pl.label, 18) || undefined, tone: tone(pl.tone) }))
           .filter((pl) => pl.name);
         if (!sc.places.length) continue;
+        if (raw.route === true && sc.places.length >= 2) sc.route = true;
+      } else if (kind === 'dots') {
+        // minimal graphics: `hit` of `total` icons light up ("8 dari 10 orang")
+        const total = [10, 20, 50, 100].includes(Number(raw.total)) ? Number(raw.total) : 10;
+        const hit = Math.round(Number(raw.hit));
+        if (!Number.isFinite(hit) || hit < 1 || hit > total) continue;
+        sc.dots = { f: at(raw.at), total, hit, label: txt(raw.label, 40) || undefined, icon: raw.icon === 'dot' ? 'dot' : 'person', tone: tone(raw.tone) };
+      } else if (kind === 'stick') {
+        // a stick figure acting the beats: a pose (and a short line it says) per beat
+        sc.beats = arr(raw.beats).slice(0, 6).map((b) => ({ f: at(b.at), pose: (STICK_POSES.has(String(b.pose)) ? b.pose : 'stand') as StickPose, say: txt(b.say, 40) || undefined }))
+          .sort((a, b) => a.f - b.f);
+        if (!sc.beats.length) continue;
+      } else if (kind === 'breakdown') {
+        // the product pulled apart: its parts / ingredients called out around its picture
+        sc.parts = arr(raw.parts).slice(0, 6).map((pt) => ({ f: at(pt.at), label: txt(pt.label, 22), sub: txt(pt.sub, 34) || undefined })).filter((pt) => pt.label);
+        if (sc.parts.length < 2) continue;
       } else if (kind === 'receipt') {
         const items = arr(raw.items).slice(0, 6).map((it) => ({ f: at(it.at), label: txt(it.label, 22), value: txt(it.value, 12) })).filter((it) => it.label && it.value);
         const tot = raw.total && typeof raw.total === 'object' ? (raw.total as Record<string, unknown>) : null;
@@ -362,7 +380,7 @@ export const MotionEditPro: React.FC<ProProps> = (p) => {
       // never sit on a finished scene: cut back to the speaker ~3.5 s after its last item lands (a card may hold 11 s, as in the reference)
       const items = sceneItems(sc);
       if (sc.kind !== 'card') {
-        const head = !!(sc.heading || sc.title || sc.kicker || sc.text || sc.sides);
+        const head = !!(sc.heading || sc.title || sc.kicker || sc.text || sc.sides || sc.kind === 'stick' || sc.kind === 'breakdown');
         // too thin to cut away for: the speaker carries it
         if (items.length + (head ? 1 : 0) < 2) continue;
         // no empty opening frame: without a heading the scene opens on its first item
@@ -404,7 +422,7 @@ export const MotionEditPro: React.FC<ProProps> = (p) => {
     // a card shows the picture of the B-roll planned at that moment; a scene or a float card replaces any B-roll under it
     for (const sc of [...scenes, ...floats]) {
       const under = broll.filter((b) => b.s < sc.e && b.e > sc.s);
-      if (sc.kind === 'card' && !sc.image && under.length) sc.image = under[0].src;
+      if ((sc.kind === 'card' || sc.kind === 'breakdown') && !sc.image && under.length) sc.image = under[0].src;
       // a card is one still: a picture card may hold ~9 s, a text-only quote card ~5.5 s (then back to the speaker)
       if (sc.kind === 'card' && sc.style !== 'float') sc.e = Math.min(sc.e, sc.s + fr(sc.image ? 9 : 5.5));
     }
@@ -712,6 +730,14 @@ export const MotionEditPro: React.FC<ProProps> = (p) => {
       (sc.receipt?.items ?? []).forEach((it, j) => sfx.push(...sfxFor('tape', it.f, style, vseed + 320 + k * 7 + j)));
       if (sc.receipt?.total) sfx.push(...sfxFor('counter', sc.receipt.total.f, style, vseed + 340 + k));
       if (sc.receipt?.stamp) sfx.push(...sfxFor('stamp', sc.receipt.stamp.f, style, vseed + 350 + k));
+      // round 5 scenes / line effects
+      if (sc.dots) sfx.push(...sfxFor('counter', sc.dots.f + 4, style, vseed + 360 + k));
+      (sc.beats ?? []).forEach((b, j) => { if (j > 0 || b.say) sfx.push(...sfxFor(b.pose === 'shock' ? 'stamp' : 'note', b.f, style, vseed + 370 + k * 7 + j)); });
+      (sc.parts ?? []).forEach((pt, j) => sfx.push(...sfxFor('point', pt.f, style, vseed + 390 + k * 7 + j)));
+      (sc.lines ?? []).forEach((l, j) => {
+        if (l.fx === 'particles') sfx.push(...sfxFor('confetti', l.f + 1, style, vseed + 410 + k * 7 + j));
+        if (l.fx === 'shake') sfx.push(...sfxFor('stamp', l.f, style, vseed + 420 + k * 7 + j));
+      });
     });
     whips.forEach((w, k) => sfx.push(...sfxFor('broll_full', w.f - 4, style, vseed + 53 + k)));
 
