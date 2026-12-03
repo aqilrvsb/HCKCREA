@@ -171,7 +171,16 @@ def bench(job: str, configs: list) -> list:
 
 
 @app.local_entrypoint()
-def main(job: str):
+def main(job: str, set: str = "full"):
+    if set == "abc2":  # A / B / C alternated twice: every setting sees the same platform load
+        a = {"name": "A prod: 3s, 4 cores", "sec": 3, "fn": "c4"}
+        b = {"name": "B 3s, request 1 (limit 4)", "sec": 3, "fn": "c1to4"}
+        c = {"name": "C 3s, 2 cores", "sec": 3, "fn": "c2"}
+        res = bench.remote(job, [a, b, c, a, b, c])
+        print("=== RESULTS ===")
+        for r in res:
+            print(json.dumps(r))
+        return
     configs = [
         {"name": "A prod: 3s chunks, 4 cores", "sec": 3, "fn": "c4"},
         {"name": "B 3s, request 1 core (limit 4)", "sec": 3, "fn": "c1to4"},

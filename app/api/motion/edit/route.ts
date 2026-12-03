@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { nextAutoStyle } from "@/lib/motion-style-rotation";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { priceFor, refundReserved, reserveCredit } from "@/lib/deduct";
@@ -136,6 +137,17 @@ export async function POST(req: Request) {
     .single();
   if (insErr || !hist) {
     return NextResponse.json({ error: "DB insert failed", detail: insErr?.message }, { status: 500 });
+  }
+
+  // AI Auto: this generation follows the user's next style of the library (round robin — every video looks different)
+  if (input.auto && !manual && input.engine !== "padat") {
+    const st = await nextAutoStyle(user.id, hist.id).catch(() => null);
+    if (st) {
+      input.autoStyleId = st.id;
+      input.autoStyleName = st.name;
+      const { data: cur } = await admin.from("history").select("metadata").eq("id", hist.id).maybeSingle();
+      await admin.from("history").update({ metadata: { ...(cur?.metadata || {}), input } }).eq("id", hist.id);
+    }
   }
 
   const ok = await reserveCredit(user.id, "motion", estimate, hist.id);

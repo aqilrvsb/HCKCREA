@@ -804,7 +804,9 @@ export const MotionEditPro: React.FC<ProProps> = (p) => {
     // stays): shown from the hook's end to the CTA, away while anything else uses the top band
     const pinBusy: [number, number][] = [
       ...heads.map((h) => [h.s, h.e] as [number, number]), ...scenes.map((x) => [x.s, x.e] as [number, number]),
-      ...broll.map((x) => [x.s, x.e] as [number, number]), ...floats.map((x) => [x.s, x.e] as [number, number]),
+      // a full-screen B-roll is on screen through its transitions too (in ≤ 8 frames before, out 7 after — brollPro
+      // T_IN / T_OUT): the pin waited only for its time and faded in over its label (seen in a test render, 2026-12-03)
+      ...broll.map((x) => (x.layout === 'full' ? [x.s - 9, x.e + 8] : [x.s, x.e]) as [number, number]), ...floats.map((x) => [x.s, x.e] as [number, number]),
       ...sides.map((x) => [x.s, x.e] as [number, number]), ...banners.map((x) => [x.s, x.e] as [number, number]),
       ...blocks.map((x) => [x.s, x.e] as [number, number]), ...behinds.map((x) => [x.s, x.e] as [number, number]),
       ...chipsList.map((x) => [x.s, x.e] as [number, number]),

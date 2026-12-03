@@ -251,9 +251,11 @@ ${footage
 }
 
 /** The client's style (one of the 40 of the style library): its whole brief directs the edit, translated onto the kit. */
-function styleBlock(vs: VaultStyle): string {
+function styleBlock(vs: VaultStyle, rotated = false): string {
   const pal = vs.colors?.length === 3 ? ` Its palette: background ${vs.colors[0]}, text ${vs.colors[1]}, accent ${vs.colors[2]}.` : "";
-  return `CLIENT-PICKED STYLE — "${vs.name}" (${vs.group}). The client chose this style for this video from PeningLab's style library.${pal} Its full brief (below, verbatim) is the CREATIVE DIRECTION of this edit: a viewer must recognise this style at first glance, from the first frame to the last. You build it with THIS engine — PeningLab's HyperFrames kit on the speaker's own footage — so translate EVERY part of the brief into the kit's choices, and use the kit's full range to get as close to the style as it can:
+  return `${rotated
+    ? `THIS GENERATION'S STYLE — "${vs.name}" (${vs.group}). PeningLab rotates every client's AI Auto videos through its style library so no two look alike; this video gets this one.`
+    : `CLIENT-PICKED STYLE — "${vs.name}" (${vs.group}). The client chose this style for this video from PeningLab's style library.`}${pal} Its full brief (below, verbatim) is the CREATIVE DIRECTION of this edit: a viewer must recognise this style at first glance, from the first frame to the last. You build it with THIS engine — PeningLab's HyperFrames kit on the speaker's own footage — so translate EVERY part of the brief into the kit's choices, and use the kit's full range to get as close to the style as it can:
 - Look & layout, colour → "palette" (the style's background + text colours) with "bg": "style" on most scenes, "accent", "second", tones, "grade", "grain", sticker / side-word tones, how much of the frame graphics take;
 - Typography → "font", "caption_font", "caption_look" (or captions "subtle"), "hook_style", scene line sizes, "box" and "enter" styles. The kit has a face for each kind of type a brief may describe — serif / editorial → "playfair", mono / technical / typewriter → "mono", hand-drawn / marker → "marker", pixel / 8-bit → "pixel", comic lettering → "comic", soft / rounded → "rounded", plus six heavy sans — use the one the brief's typography names for "font" (captions may stay on a readable sans);
 - Motion → "camera", "moves" (which ones, how often, how hard), "transitions", "fx" (full / light), scene "enter" styles and how lines land;
@@ -285,7 +287,7 @@ function autoBrief(input?: EditInput, vs?: VaultStyle | null): string {
   const caps = (vs ? [...CAPTION_CHOICES] : shuffle(CAPTION_CHOICES).slice(0, 2)).map((c) => `"${c}"`).join(" or ");
   const spark = SPARKS[Math.floor(Math.random() * SPARKS.length)];
   const colour = input?.accent || (vs?.colors?.[2] ?? ACCENTS[Math.floor(Math.random() * ACCENTS.length)]);
-  return `${locks ? clientChoices(input!) : ""}${vs ? styleBlock(vs) : ""}AI AUTO — YOU ARE THE CREATIVE DIRECTOR AND THE EDITOR. ${vs ? "The client chose the STYLE above; everything else is your call" : "The client chose nothing"}: read the WHOLE transcript first, understand the product, the speaker's energy and what actually happens in the video, then decide EVERYTHING yourself. Goal: stop the scroll, keep people watching to the end, push the beg kuning — and beat what a skilled human TikTok editor would make of this footage, so it has its best shot at the For You Page.
+  return `${locks ? clientChoices(input!) : ""}${vs ? styleBlock(vs, !locks?.styleId) : ""}AI AUTO — YOU ARE THE CREATIVE DIRECTOR AND THE EDITOR. ${vs ? (locks?.styleId ? "The client chose the STYLE above; everything else is your call" : "The STYLE above is this generation's (the rotation); everything else is your call") : "The client chose nothing"}: read the WHOLE transcript first, understand the product, the speaker's energy and what actually happens in the video, then decide EVERYTHING yourself. Goal: stop the scroll, keep people watching to the end, push the beg kuning — and beat what a skilled human TikTok editor would make of this footage, so it has its best shot at the For You Page.
 Decide, in this order:
 This generation's options were drawn at random — choose ONLY from them, the best fit for this footage (another generation of the same video gets different options on purpose):
 1. "angle": ONE of the 4 ANGLES below — frame this footage through it honestly (a tutorial video can still be told as a POV, a soft-sell story, a myth-buster…); name it in ≤6 words.
@@ -962,7 +964,8 @@ export async function directEdit(opts: {
   const pro = !!opts.pro;
   const auto = !!input.auto;
   // "Saya nak pilih sendiri": one of the 40 styles — its brief comes from the style library (null → plain manual)
-  const vs = auto && input.locks?.styleId ? await vgcStyle(input.locks.styleId) : null;
+  // …or, in plain AI Auto, this generation's style from the user's round robin over the library
+  const vs = auto && (input.locks?.styleId || input.autoStyleId) ? await vgcStyle(input.locks?.styleId || input.autoStyleId) : null;
   const brief = auto ? autoBrief(input, vs) : undefined;
   // The seller's own product photos (uploaded with the video): product shots
   // come ONLY from them; generic shots still come from Google (brand-free).

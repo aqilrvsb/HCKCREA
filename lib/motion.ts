@@ -186,6 +186,10 @@ export type EditInput = {
   auto?: boolean;
   /** "Saya nak pilih sendiri": AI Auto plus the client's picks as rules (lib/motion-manual.ts); unset = AI decides. */
   locks?: MotionLocks;
+  /** AI Auto (no locks): this generation's style from the user's round-robin over the style library
+   *  (lib/motion-style-rotation) — the director follows it like a picked style */
+  autoStyleId?: string;
+  autoStyleName?: string;
   /** the closing call to action the client chose: "bag" = Tekan beg kuning, "live" = Jom masuk LIVE, "none", or
    *  "auto" / unset = the AI decides (CLIPPER: none) */
   ctaKind?: "auto" | "bag" | "live" | "none";

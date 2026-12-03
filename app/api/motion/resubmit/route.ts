@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { followingStyle } from "@/lib/motion-style-rotation";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { MOTION_EDIT_MAX_SEC, allowedEngine, costFor, motionStart, newPlanToken, round2, siteUrl, type EditInput } from "@/lib/motion";
@@ -58,6 +59,14 @@ export async function POST(req: Request) {
   // the engine can be switched at resubmit (Laju <-> Padat); default: the job's own (Padat only where allowed)
   const engine = isCustom ? "custom" : await allowedEngine(b?.engine === undefined ? oldInput.engine : b.engine, user.id);
   const input: EditInput = { ...oldInput, product, productImages, engine };
+  // AI Auto: a new generation of the same video takes the user's next style after the one it had
+  if (input.auto && !input.locks && engine === "laju") {
+    const st = await followingStyle(row.user_id, oldInput.autoStyleId).catch(() => null);
+    if (st) {
+      input.autoStyleId = st.id;
+      input.autoStyleName = st.name;
+    }
+  }
   // the latest script; an older draft's plan is dropped so the director plans afresh
   const { plan: _dp, ...script } = (meta.draft ?? {}) as Record<string, unknown>;
   void _dp;
