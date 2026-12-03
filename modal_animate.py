@@ -13,14 +13,16 @@ Synchronous web endpoint: POST → does the work → returns { ok, url }.
 The PeningLab Frame route stamps `url` onto the framed history row and charges
 the fixed RM0.10 (Animate) itself, only on success.
 
-Deploy:
-    modal deploy modal_animate.py
+Deploy (the Motion workspace since 2026-12-04 — the main one is off for good):
+    MODAL_PROFILE=aithitechsolution modal deploy modal_animate.py
 
-Secrets (reused from the fairytale app — no new secrets needed):
+Secrets (already in every Motion workspace — no new secrets needed):
     fairytale-secrets     — B2_ENDPOINT / B2_REGION (+ others, unused here)
     b2-content-secrets    — B2_CONTENT_KEY_ID / B2_CONTENT_APP_KEY / bucket
+    motion-secrets        — MOTION_SECRET: every POST must carry it as "secret" (the endpoints write to B2)
 """
 
+import hmac
 import os
 import subprocess
 import tempfile
@@ -186,12 +188,19 @@ def _concat_to_b2(clips: list[Path], user_id: str, history_id: str, workdir: Pat
     return _b2_public_url(b2_key)
 
 
+def _authorised(payload: dict) -> bool:
+    """Only PeningLab may write to B2 through these endpoints: the shared MOTION_SECRET (fail closed when unset)."""
+    want = os.environ.get("MOTION_SECRET") or ""
+    return bool(want) and hmac.compare_digest(str(payload.get("secret") or ""), want)
+
+
 @app.function(
     image=image,
     timeout=300,
     secrets=[
         modal.Secret.from_name("fairytale-secrets"),
         modal.Secret.from_name("b2-content-secrets"),
+        modal.Secret.from_name("motion-secrets"),
     ],
 )
 @modal.fastapi_endpoint(method="POST")
@@ -201,6 +210,8 @@ def merge_intro(payload: dict):
     upload one merged MP4. Used by the Editor's Frame → Grok mode, where the
     intro is an already-rendered Grok i2v clip. Returns { ok, url }.
     """
+    if not _authorised(payload):
+        return {"ok": False, "error": "unauthorised"}
     intro_url = str(payload.get("intro_url") or "").strip()
     video_url = str(payload.get("video_url") or "").strip()
     user_id = str(payload.get("user_id") or "").strip()
@@ -226,6 +237,7 @@ def merge_intro(payload: dict):
     secrets=[
         modal.Secret.from_name("fairytale-secrets"),
         modal.Secret.from_name("b2-content-secrets"),
+        modal.Secret.from_name("motion-secrets"),
     ],
 )
 @modal.fastapi_endpoint(method="POST")
@@ -234,6 +246,8 @@ def animate_and_merge(payload: dict):
     → Ken Burns the cover, concat in front of the video, upload merged 9:16 MP4.
     Returns { ok, url } | { ok:false, error }.
     """
+    if not _authorised(payload):
+        return {"ok": False, "error": "unauthorised"}
     cover_url = str(payload.get("cover_url") or "").strip()
     video_url = str(payload.get("video_url") or "").strip()
     user_id = str(payload.get("user_id") or "").strip()

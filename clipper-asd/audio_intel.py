@@ -454,6 +454,12 @@ def _diarize(audio, hf_token, allow_mirror, device, notes, opts) -> tuple[list, 
     elif "mirror" in source:
         notes.append(f"diarization weights: {source} — sha256-identical to the official CC-BY-4.0 release")
     kw = {k: int(opts[k]) for k in ("num_speakers", "min_speakers", "max_speakers") if opts.get(k)}
+    # segmentation / embedding batch (the pipeline is cached per container: set on every call)
+    for attr in ("segmentation_batch_size", "embedding_batch_size"):
+        try:
+            setattr(pipe, attr, int(opts.get("diar_batch") or 32))
+        except Exception:  # noqa: BLE001
+            pass
     out = pipe({"waveform": torch.from_numpy(audio).unsqueeze(0), "sample_rate": SR}, **kw)
     ann = getattr(out, "exclusive_speaker_diarization", None) or getattr(out, "speaker_diarization", None) or out
     raw = [(seg.start, seg.end, lab) for seg, _, lab in ann.itertracks(yield_label=True)]
@@ -607,7 +613,7 @@ def _energy(audio) -> list:
 def run(wav_path: str, language: str | None = None, hint: str | None = None, stages=DEFAULT_STAGES,
         hf_token: str | None = None, *, allow_diar_mirror: bool | None = None, **opts) -> dict:
     """Analyse one audio file. opts: beam_size (5), batch_size (16), num_speakers/min_speakers/max_speakers,
-    events_batch (8). allow_diar_mirror defaults to env AI_DIAR_MIRROR == "1"."""
+    diar_batch (32), events_batch (8). allow_diar_mirror defaults to env AI_DIAR_MIRROR == "1"."""
     t_all = time.time()
     stages = tuple(stages or DEFAULT_STAGES)
     if allow_diar_mirror is None:

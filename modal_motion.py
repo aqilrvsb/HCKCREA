@@ -477,7 +477,7 @@ def _render_parallel(comp: str, props: dict, d: Path, out: Path, scale: float, p
 #   host has free; memory past the limit = OOM, so the limits stay what they were).
 IDLE_CHUNK = 10   # render chunks: spawned in bursts, each one runs once
 IDLE_JOB = 15     # orchestrators / CPU helpers
-IDLE_GPU = 30     # GPU functions: a clip batch's calls land within seconds of each other
+IDLE_GPU = 15     # GPU functions: a clip batch's calls land within seconds of each other (30 → 15 on 2026-12-04)
 # A Starter workspace runs ≤ 250 containers / 10 GPUs at once (raised from 100 on 2026-11-26). A 50-clip CLIPPER batch
 # wants ~650 (50 orchestrators + ~600 chunks): without caps the orchestrators (each waiting on its chunks / GPU) could
 # fill every slot and starve the helpers they wait for. Caps keep room for each kind of work; anything past a cap waits
@@ -3755,6 +3755,9 @@ except Exception as _e:  # noqa: BLE001
 
 
 # L4 first; when Modal is short of L4s, an A10G / L40S (same CUDA build, ≥ 24 GB) rather than a queue
+# Keep 2 cores + 8 GiB: on 2026-12-04 (modal_audiobench.py --lean 2, 34-min podcast, L4) a 1-core + 4 GiB request ran
+# 11–25 % slower in all 4 pairs (model loads, align) although the average use is ~0.5 core — the L4 seconds that adds
+# cost more than the CPU saved ($0.0213 vs $0.0186 per transcript run).
 @app.function(image=audio_image, gpu=["L4", "A10G", "L40S"], cpu=(2.0, 8.0), memory=(8192, 16384), timeout=1800,
               secrets=[modal.Secret.from_name("lh-hf")], volumes={JOBS_ROOT: JOBS}, scaledown_window=IDLE_GPU)
 def clip_audio(rel: str | None, data: bytes | None, language: str | None, hint: str | None, stages: list) -> dict:

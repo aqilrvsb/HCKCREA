@@ -7,6 +7,7 @@ import { hasEnoughCredits, deduct } from "@/lib/deduct";
 import { generateIntroVideo } from "@/lib/intro-video";
 import { getGrokRate } from "@/lib/settings";
 import { withNoIndon } from "@/lib/seedance-lang";
+import { getMotionConfig } from "@/lib/motion";
 
 // POST /api/editor/frame
 //   { history_ids: string[], mode?: "static"|"animate", duration?: 1..5, animation?: string }
@@ -29,12 +30,14 @@ export const dynamic = "force-dynamic";
 
 const MAX_BATCH = 8;
 const ANIMATE_COST = 0.10; // fixed RM, any duration
+// peninglab-animate runs in the Motion workspace (the main one is off for good since 2026-12-04); its endpoints
+// write to B2, so every call carries the shared MOTION_SECRET ("secret").
 const MODAL_ANIMATE_ENDPOINT =
   process.env.MODAL_ANIMATE_ENDPOINT ||
-  "https://aqilrvsb--peninglab-animate-animate-and-merge.modal.run";
+  "https://aithitechsolution--peninglab-animate-animate-and-merge.us-east.modal.run";
 const MODAL_MERGE_ENDPOINT =
   process.env.MODAL_MERGE_ENDPOINT ||
-  "https://aqilrvsb--peninglab-animate-merge-intro.modal.run";
+  "https://aithitechsolution--peninglab-animate-merge-intro.us-east.modal.run";
 const MOTIONS = new Set(["zoom-in", "zoom-out", "pan-left", "pan-right", "pan-up", "pan-down"]);
 
 export async function POST(req: Request) {
@@ -58,6 +61,7 @@ export async function POST(req: Request) {
   const animation = MOTIONS.has(String(body?.animation)) ? String(body.animation) : "zoom-in";
   // Grok is per-second billed; resolve the rate once for the whole batch.
   const grokRate = grok ? await getGrokRate() : 0;
+  const modalSecret = animate || grok ? (await getMotionConfig({ work: "motion" }))?.secret || "" : "";
 
   const admin = createAdminClient();
   const { data: sources } = await admin
@@ -212,7 +216,7 @@ export async function POST(req: Request) {
         }
         const mr = await fetch(MODAL_MERGE_ENDPOINT, {
           method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ intro_url: intro.url, video_url: videoUrl, user_id: user.id, history_id: framedId }),
+          body: JSON.stringify({ intro_url: intro.url, video_url: videoUrl, user_id: user.id, history_id: framedId, secret: modalSecret }),
         });
         const md = await mr.json().catch(() => ({} as any));
         if (!mr.ok || !md?.ok || !md?.url) {
@@ -232,7 +236,7 @@ export async function POST(req: Request) {
           body: JSON.stringify({
             cover_url: coverForFrame, video_url: videoUrl,
             animation, duration_sec: duration,
-            user_id: user.id, history_id: framedId,
+            user_id: user.id, history_id: framedId, secret: modalSecret,
           }),
         });
         const d = await r.json().catch(() => ({} as any));
