@@ -52,8 +52,10 @@ export async function alertAiDown(where: string, error: string): Promise<void> {
 
 // A relay refused our key (balance out / key disabled) but the cascade carried on to the next provider, so videos
 // still work — on the dearer one. One WhatsApp per provider at most every 3 h, so it gets topped up.
+// Since 2026-12-03 evening every Claude chain is DragonAPI (main) → code28 keys A–D (backups).
 const PROVIDER_LABEL: Record<string, { name: string; site: string; fallback: string }> = {
-  code28: { name: "code28", site: "code28.ccwu.cc", fallback: "ToAPIs / DragonAPI (lebih mahal)" },
+  dragon: { name: "DragonAPI", site: "newapi.dragon3api.com", fallback: "code28 (sandaran)" },
+  code28: { name: "code28", site: "code28.ccwu.cc", fallback: "DragonAPI sahaja (code28 ialah sandaran)" },
 };
 export async function alertProviderKeyRefused(provider: string, error: string): Promise<void> {
   const label = PROVIDER_LABEL[provider];

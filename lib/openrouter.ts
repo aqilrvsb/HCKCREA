@@ -500,11 +500,12 @@ async function runCascade(
   // director must be Sonnet 5.5, never Sonnet 5 / Opus).
   const seen = new Set<string>();
   const queue = slots.filter((x) => POOLED_PROVIDERS.has(x.provider) || (!seen.has(`${x.provider}:${x.model}`) && !!seen.add(`${x.provider}:${x.model}`)));
-  // …so a hedged call whose chain lists its last pooled relay once gets one more request to it: when every provider is
+  // …so a hedged call whose chain lists its main pooled relay once gets one more request to it: when every provider is
   // running and none has answered after another hedge, a second request (another upstream account) races them
   // (2026-12-03: code28 524, ToAPIs empty, DragonAPI silent — all for ~2 min on one video's plan, while DragonAPI
-  // answered another plan in 23 s; the video's automatic retry then took 18 s)
-  const backup = o.hedgeAfterMs ? [...queue].reverse().find((x) => POOLED_PROVIDERS.has(x.provider) && x.provider !== "toapis") : undefined;
+  // answered another plan in 23 s; the video's automatic retry then took 18 s). The main one = the owner's most
+  // trusted relay (DragonAPI since 2026-12-03 evening).
+  const backup = o.hedgeAfterMs ? queue.find((x) => POOLED_PROVIDERS.has(x.provider) && x.provider !== "toapis") : undefined;
   if (backup && queue.filter((x) => x.provider === backup.provider && x.model === backup.model).length === 1) queue.push(backup);
   return new Promise<ChatResult>((resolve) => {
     const ctrls: AbortController[] = [];
@@ -804,7 +805,7 @@ export async function orChatVision(opts: {
 // WhatsApp (at most every 3 h per provider) to top it up. Image-download errors ("status code: 403") are not key errors.
 const KEY_REFUSED = /\b(401|402)\b|quota|insufficient|额度|余额|无效的令牌|令牌已|invalid api key|unauthori[sz]ed/i;
 async function alertRefusedKeys(trace: CascadeAttempt[]): Promise<void> {
-  const hit = trace.find((t) => t.provider === "code28" && !t.ok && t.error && KEY_REFUSED.test(t.error) && !/download/i.test(t.error));
+  const hit = trace.find((t) => (t.provider === "code28" || t.provider === "dragon") && !t.ok && t.error && KEY_REFUSED.test(t.error) && !/download/i.test(t.error));
   if (!hit) return;
   try {
     const { alertProviderKeyRefused } = await import("@/lib/ai-down-alert");

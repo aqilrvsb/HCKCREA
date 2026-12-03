@@ -1492,13 +1492,15 @@ def run_vgc(payload: dict) -> dict:
     for k in list(env):
         if k.startswith(("B2_", "MOTION_", "MODAL_")):
             env.pop(k, None)
-    # Claude relays, cheapest first: code28 (base + key sent by PeningLab with the job) then DragonAPI (this account's
-    # vgc-secrets key). An API error / stall on code28 moves the rest of THIS job to DragonAPI; the next job starts on
-    # code28 again. Session files are relay-independent, so the switch resumes the same session.
+    # Claude relays (owner, 2026-12-03 evening: "DragonAPI first, then code28 key A, B, C, D"): DragonAPI (this
+    # account's vgc-secrets key), then each code28 key PeningLab sends with the job (payload["llm"]["keys"], else its
+    # "key"). An API error / stall moves the rest of THIS job to the next relay; the next job starts on DragonAPI again.
+    # Session files are relay-independent, so a switch resumes the same session.
     llm = payload.get("llm") or {}
-    relays = ([{"name": "code28", "base": str(llm["base"]).rstrip("/"), "key": str(llm["key"])}]
-              if llm.get("base") and llm.get("key") else [])
-    relays.append({"name": "dragon", "base": DRAGON_BASE, "key": ""})  # "" = keep the secret's own auth vars
+    relays = [{"name": "dragon", "base": DRAGON_BASE, "key": ""}]  # "" = keep the secret's own auth vars
+    if llm.get("base"):
+        keys = [str(k) for k in (llm.get("keys") or [llm.get("key")]) if k]
+        relays += [{"name": "code28", "base": str(llm["base"]).rstrip("/"), "key": k} for k in keys[:4]]
     relay = {"i": 0, "failover": None}
 
     def relay_env(base_env: dict) -> dict:
@@ -1511,14 +1513,15 @@ def run_vgc(payload: dict) -> dict:
         return e
 
     def relay_meta() -> dict:
-        """What the result tells PeningLab: the relay that finished the job, and a code28 key refusal (quota / auth —
-        it needs a top-up) so the admins get a WhatsApp; a passing error there is only logged."""
+        """What the result tells PeningLab: the relay that finished the job, and a key refusal (quota / auth — it needs
+        a top-up) on the relay the job moved away from, so the admins get a WhatsApp; a passing error is only logged."""
         m = {"relay": relays[relay["i"]]["name"]}
         f = relay["failover"]
         if f:
             m["relay_failover"] = f
             if API_FATAL.search(f["error"]):
                 m["relay_error"] = f["error"]
+                m["relay_error_from"] = f["from"]
         return m
     for name, body in (("pl-vo-track", PL_VO_TRACK), ("pl-audio-check", PL_AUDIO_CHECK), ("pl-frames", PL_FRAMES),
                        ("pl-music", PL_MUSIC), ("pl-render", PL_RENDER)):
