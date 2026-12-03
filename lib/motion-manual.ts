@@ -55,6 +55,10 @@ export const LOCK_CAPTION_LOOKS = [
   { id: "sticker", label: "Sticker", desc: "Gaya sticker CapCut", p: { font: "'Archivo Black', sans-serif", w: 400, up: true, c: "#FFD93B", hl: "#FF5FA2", stroke: "#fff" } },
   { id: "sweep", label: "Sweep", desc: "Kotak merah gelongsor", p: { font: "'Montserrat', sans-serif", w: 800, up: true, c: "#fff", hl: "#fff", stroke: "#000", box: "#ff1745" } },
   { id: "neon", label: "Neon", desc: "Biru neon berkelip", p: { font: "'Anton', sans-serif", w: 400, up: true, c: "#fff", hl: "#10C0FF", glow: "#10C0FF" } },
+  { id: "editorial", label: "Editorial", desc: "Perkataan kecil + SATU kata kunci besar kuning (gaya creator premium)", p: { font: "'Anton', sans-serif", w: 400, up: true, c: "#fff", hl: "#FFE600" } },
+  { id: "luxe", label: "Luxe", desc: "Kata kunci serif italic emas + sparkle", p: { font: "'Playfair Display', serif", w: 800, up: false, c: "#fff", hl: "#F3CF64" } },
+  { id: "minimal", label: "Minimal", desc: "Satu perkataan kecil, tanpa kotak", p: { font: "'Inter', sans-serif", w: 700, up: false, c: "#fff", hl: "#fff" } },
+  { id: "pastel", label: "Pastel", desc: "Satu perkataan, warna pastel + bintang", p: { font: "'Poppins', sans-serif", w: 800, up: false, c: "#e9b8ff", hl: "#a9f3e1" } },
   { id: "tiktok", label: "TikTok", desc: "Kotak putih asli TikTok", p: { font: "'Montserrat', sans-serif", w: 800, up: false, c: "#111", hl: "#111", bg: "#fff" } },
 ] as const;
 export type LockCaptionLook = (typeof LOCK_CAPTION_LOOKS)[number]["id"];

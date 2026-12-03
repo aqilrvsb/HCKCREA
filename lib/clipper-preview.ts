@@ -109,7 +109,8 @@ export function clipSeed(jobId: string, start: number, end: number): number {
 }
 const pickBy = <T>(seed: number, salt: number, xs: readonly T[]): T => xs[(Math.imul((seed ^ Math.imul(salt, 0x9e3779b1)) >>> 0, 0x85ebca6b) >>> 0) % xs.length];
 
-const AUTO_LOOKS = ["hormozi", "karaoke", "beast", "popline", "fill", "sweep"] as const;
+// (the owner's reference looks — editorial twice: the most common look of the 106 references, 2026-12-03)
+const AUTO_LOOKS = ["hormozi", "karaoke", "beast", "popline", "fill", "sweep", "editorial", "editorial", "luxe", "minimal", "pastel"] as const;
 const HOOK_STYLES = ["headline", "slam", "blocks"] as const;
 const FONTS = ["montserrat", "archivo", "anton"] as const;
 
@@ -119,6 +120,8 @@ export function clipPicks(seed: number, captionLook?: string | null) {
     caption_look: captionLook && captionLook !== "tiktok" ? captionLook : pickBy(seed, 1, AUTO_LOOKS),
     hook_style: pickBy(seed, 2, HOOK_STYLES),
     font: pickBy(seed, 3, FONTS),
+    // the pinned hook title (the reference set's most common hook) on half the clips
+    hook_pin: pickBy(seed, 4, [true, false] as const),
   };
 }
 

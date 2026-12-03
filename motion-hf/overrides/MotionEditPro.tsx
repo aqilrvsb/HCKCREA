@@ -24,7 +24,7 @@ import { CaptionsPro } from './captionsPro';
 import { CAP_LOOKS, CaptionsLook, type CapLookId } from './captionsLooks';
 import { EndCardPro } from './endCardPro';
 import { BreakFxLayer, Grain, ProgressPro, TextureLayer } from './fxPro';
-import { HookPro, hookBottom } from './hookPro';
+import { HookPin, HookPro, hookBottom } from './hookPro';
 import { FloatCard, ScenePro, SideWords, sceneOnLight, setStyleSurface, type Bg, type CardStyle, type ChatStyle, type LineEnter, type LineFx, type Note, type PlacedScene, type PlacedSide, type SceneEnter, type SideSize, type Tone } from './scenesPro';
 import { BANNER_H, BehindText, FocusLines, NewsBanner, stickerStyle } from './scenesMore';
 import { lookFor, type Direction } from './look';
@@ -70,7 +70,7 @@ const TONES = new Set<Tone>(['white', 'yellow', 'green', 'red', 'blue', 'accent'
 const BGS = new Set<Bg>(['dark', 'red', 'accent', 'paper', 'cork', 'yellow', 'blue', 'notebook', 'chalk', 'grid', 'gradient', 'burst', 'style', 'blobs', 'particles']);
 const ENTERS = new Set<SceneEnter>(['cut', 'push', 'zoom', 'whip', 'wipe', 'rise', 'iris', 'tear', 'liquid', 'shape', 'flip', 'blinds']);
 const LINE_FX = new Set<LineFx>(['strike', 'marker', 'count', 'circle', 'underline', 'arrow', 'box', 'sparkle', 'roll', 'extrude', 'shine', 'particles', 'shake']);
-const LINE_ENTERS = new Set<string>(['slam', 'slide', 'type', 'scramble', 'letters', 'rise', 'outline', 'swap', 'trail', 'flip', 'drop']);
+const LINE_ENTERS = new Set<string>(['slam', 'slide', 'type', 'scramble', 'letters', 'rise', 'outline', 'swap', 'trail', 'flip', 'drop', 'blur']);
 const NOTE_MARKS = new Set<string>(['highlight', 'circle', 'underline', 'box']);
 /** One emoji (a pictographic cluster, ≤ 8 code units) or nothing. */
 const emojiOf = (v: unknown) => (typeof v === 'string' && v.length <= 8 && /\p{Extended_Pictographic}/u.test(v) ? v.trim() : undefined);
@@ -119,7 +119,7 @@ export const MotionEditPro: React.FC<ProProps> = (p) => {
     // the director left it out: the client's own pick maps onto its creator look, else one drawn from the video's seed
     if (cap.style === 'karaoke') return 'karaoke' as CapLookId;
     if (cap.style === 'box') return 'sweep' as CapLookId;
-    const pool: CapLookId[] = ['hormozi', 'karaoke', 'popline', 'sweep', 'sticker', 'fill', 'beast', 'pod', 'deep', 'pill', 'neon'];
+    const pool: CapLookId[] = ['hormozi', 'karaoke', 'popline', 'sweep', 'sticker', 'fill', 'beast', 'pod', 'deep', 'pill', 'neon', 'editorial', 'editorial', 'luxe', 'minimal', 'pastel'];
     const seed = Number.isInteger(p.lookSeed) ? (p.lookSeed as number) : seedFrom(`${p.hook?.text ?? ''}|${(p.words ?? []).length}`);
     return pool[(seed >>> 3) % pool.length];
   })();
@@ -741,6 +741,18 @@ export const MotionEditPro: React.FC<ProProps> = (p) => {
     });
     whips.forEach((w, k) => sfx.push(...sfxFor('broll_full', w.f - 4, style, vseed + 53 + k)));
 
+    // the pinned hook title (direction.hook_pin, the reference set's most common hook: the title shrinks to the top and
+    // stays): shown from the hook's end to the CTA, away while anything else uses the top band
+    const pinBusy: [number, number][] = [
+      ...heads.map((h) => [h.s, h.e] as [number, number]), ...scenes.map((x) => [x.s, x.e] as [number, number]),
+      ...broll.map((x) => [x.s, x.e] as [number, number]), ...floats.map((x) => [x.s, x.e] as [number, number]),
+      ...sides.map((x) => [x.s, x.e] as [number, number]), ...banners.map((x) => [x.s, x.e] as [number, number]),
+      ...blocks.map((x) => [x.s, x.e] as [number, number]), ...behinds.map((x) => [x.s, x.e] as [number, number]),
+      ...placed.filter((pl) => pl.it.t === 'fact' || pl.it.zone === 'top').map((pl) => [pl.s, pl.e] as [number, number]),
+    ];
+    const pin = p.hook?.text && (p.direction as { hook_pin?: boolean } | null | undefined)?.hook_pin === true
+      ? { s: hookEnd, e: ctaStart >= 0 ? ctaStart - 2 : last } : null;
+
     // the speaker's face over the whole end card (they move, the camera drifts): the CTA card keeps clear of it
     const ctaBand = (() => {
       if (ctaStart < 0 || !faces?.length) return null;
@@ -752,7 +764,7 @@ export const MotionEditPro: React.FC<ProProps> = (p) => {
     })();
 
     return {
-      heads, look, faces, placed, slots, zooms, broll, covers, scenes, floats, sides, banners, focus, tilts, smashes, cuts, behinds, spots, shakes, flashes, breaks, confetti, cutFrames, bumps, crashes, punches, whips, sfx, hookEnd, ctaStart, ctaBand,
+      heads, look, faces, placed, slots, zooms, broll, covers, pin, pinBusy, scenes, floats, sides, banners, focus, tilts, smashes, cuts, behinds, spots, shakes, flashes, breaks, confetti, cutFrames, bumps, crashes, punches, whips, sfx, hookEnd, ctaStart, ctaBand,
       pages: cap.on ? toPages(words, Math.min(6, Math.max(1, capLook ? CAP_LOOKS[capLook].maxWords : cap.maxWords || 3))) : [],
     };
   }, [p.words, p.overlays, p.zooms, p.hook, p.facts, p.rehook, p.cta, p.broll, p.cover, p.faces, p.headlines, p.cuts, p.hookSfx, p.keywords, p.music, p.musicBpm,
@@ -899,6 +911,13 @@ export const MotionEditPro: React.FC<ProProps> = (p) => {
 
         {plan.focus.map((x, i) => (frame >= x.f && frame <= x.f + 22 ? <FocusLines key={`fl${i}`} cx={x.cx} cy={x.cy} r={x.r} d={frame - x.f} seed={x.f * 31 + 7} /> : null))}
         <BRollPipLayer items={plan.broll} />
+        {plan.pin && frame >= plan.pin.s && frame < plan.pin.e && (() => {
+          // fades out 6 frames before anything takes the top band, back 6 frames after it leaves
+          const gap = Math.min(...plan.pinBusy.map(([s, e]) => (frame < s ? s - frame : frame >= e ? frame - e + 1 : 0)), 999);
+          const op = Math.min(1, gap / 6) * interpolate(frame, [plan.pin.s, plan.pin.s + 8], [0, 1], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' })
+            * interpolate(frame, [plan.pin.e - 6, plan.pin.e], [1, 0], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' });
+          return op > 0.01 ? <HookPin text={p.hook!.text} look={look} op={op} d={frame - plan.pin.s} /> : null;
+        })()}
         <SlotStack placed={plan.placed} slots={plan.slots} ink="#ffffff" accent={accent} style={style} lottie={p.lottie} />
         {gempak && <BreakFxLayer at={plan.breaks} kind={look.breakFx} />}
         {plan.sides.map((sd, i) => (frame >= sd.s && frame < sd.e

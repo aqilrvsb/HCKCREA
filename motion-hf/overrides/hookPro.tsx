@@ -225,3 +225,30 @@ export const HookPro: React.FC<{ text: string; sub?: string; frame: number; end:
     </AbsoluteFill>
   );
 };
+
+/** The hook PINNED (direction.hook_pin): after its big moment the title settles into a small glass title at the top
+ *  and stays (the owner's reference set — the most common hook: the promise stays on screen while the video plays).
+ *  Two lines at most, the last word in the look's accent; `op` = its visibility (MotionEditPro fades it away while
+ *  something else uses the top band), `d` = frames since it pinned. */
+export const HookPin: React.FC<{ text: string; look: Look; op: number; d: number }> = ({ text, look, op, d }) => {
+  const face = look.display;
+  const words = text.replace(/\s+/g, ' ').trim().split(' ').filter(Boolean);
+  const shown = face.upper ? words.map((w) => w.toUpperCase()) : words;
+  const maxW = 760;
+  const size = Math.max(34, Math.min(56, fitSize(shown.join(' '), 56, maxW - 56, 2, face.charW, 34)));
+  const enter = interpolate(d, [0, 8], [0, 1], { ...clamp, easing: Easing.out(Easing.cubic) });
+  const accent = look.hi && !/^#(fff|ffffff|111|111111|000|000000)$/i.test(look.hi) ? look.hi : '#FFE600';
+  return (
+    <AbsoluteFill style={{ pointerEvents: 'none', opacity: op }}>
+      <div style={{ position: 'absolute', top: 168, left: '50%', maxWidth: maxW, transform: `translate(-50%, ${((1 - enter) * -26).toFixed(1)}px) scale(${(1.06 - 0.06 * enter).toFixed(3)})`,
+        background: 'rgba(10,10,12,0.46)', backdropFilter: 'blur(10px)', border: '1.5px solid rgba(255,255,255,0.18)', borderRadius: 22,
+        padding: `${Math.round(size * 0.26)}px ${Math.round(size * 0.55)}px`, boxShadow: '0 10px 30px rgba(0,0,0,0.35)', textAlign: 'center' }}>
+        <span style={{ fontFamily: face.family, fontWeight: face.weight, fontSize: size, lineHeight: 1.08, letterSpacing: face.track, color: '#fff' }}>
+          {shown.map((w, i) => (
+            <span key={i} style={i === shown.length - 1 ? { color: accent } : undefined}>{w}{i < shown.length - 1 ? ' ' : ''}</span>
+          ))}
+        </span>
+      </div>
+    </AbsoluteFill>
+  );
+};

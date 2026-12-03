@@ -69,8 +69,8 @@ export const sceneEnterPlus = (kind: string | undefined, f: number, seed: number
 };
 
 // ── line entrances ────────────────────────────────────────────────────────────
-export type LineEnterPlus = 'trail' | 'flip' | 'drop';
-export const LINE_ENTER_PLUS = new Set<string>(['trail', 'flip', 'drop']);
+export type LineEnterPlus = 'trail' | 'flip' | 'drop' | 'blur';
+export const LINE_ENTER_PLUS = new Set<string>(['trail', 'flip', 'drop', 'blur']);
 
 /** The line's own entrance transform (d = frames since its word; negative = not yet). */
 export const lineEnterPlus = (d: number, kind: LineEnterPlus): React.CSSProperties => {
@@ -82,6 +82,11 @@ export const lineEnterPlus = (d: number, kind: LineEnterPlus): React.CSSProperti
   if (kind === 'flip') {
     const p = interpolate(d, [0, 9], [0, 1], { ...clamp, easing: Easing.out(Easing.back(1.6)) });
     return { transform: `perspective(900px) rotateX(${((1 - p) * 92).toFixed(2)}deg)`, transformOrigin: '50% 100%', opacity: Math.min(1, d / 3) };
+  }
+  if (kind === 'blur') {
+    // the reference set's favourite entrance: out of focus → sharp, a small rise
+    const p = interpolate(d, [0, 7], [0, 1], { ...clamp, easing: ease });
+    return { opacity: Math.min(1, p * 1.5), filter: p < 0.98 ? `blur(${((1 - p) * 16).toFixed(1)}px)` : undefined, transform: `translateY(${((1 - p) * 18).toFixed(1)}px) scale(${(1.06 - 0.06 * p).toFixed(3)})` };
   }
   // drop: falls from above, squashes on landing, settles with an overshoot
   const y = interpolate(d, [0, 5], [-520, 0], { ...clamp, easing: Easing.in(Easing.quad) });

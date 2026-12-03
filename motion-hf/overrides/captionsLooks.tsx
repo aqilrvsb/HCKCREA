@@ -23,11 +23,12 @@ import { clamp } from '../../motion/src/lib';
 import type { CaptionKey, KeyColor, LottieMap, Word } from '../../motion/src/types';
 import type { Face, Look } from './look';
 import { rng, textWidth } from './scenesKit';
+import { CaptionsRef, REF_LOOKS, type RefLookId } from './captionsRef';
 
 type PWord = Word & { gi: number };
 type Page = { words: PWord[]; start: number; end: number };
 
-export type CapLookId = 'hormozi' | 'beast' | 'karaoke' | 'popline' | 'deep' | 'pill' | 'fill' | 'pod' | 'sticker' | 'sweep' | 'neon';
+export type CapLookId = 'hormozi' | 'beast' | 'karaoke' | 'popline' | 'deep' | 'pill' | 'fill' | 'pod' | 'sticker' | 'sweep' | 'neon' | RefLookId;
 type CapLook = {
   case: 'upper' | 'lower' | 'sentence';
   font?: Face;
@@ -81,6 +82,11 @@ export const CAP_LOOKS: Record<CapLookId, CapLook> = {
     shadow: '0 6px 14px rgba(0,0,0,0.5)', enter: 'pop', lines: 2, maxWords: 4 },
   neon: { case: 'upper', font: ANTON, size: 128, hl: 'emphasis', palette: ['#10C0FF'], base: '#fff', active: 'none', bg: 'none', stroke: 0,
     shadow: '0 0 18px rgba(16,192,255,0.55), 0 4px 10px rgba(0,0,0,0.6)', glow: true, enter: 'flicker', lines: 2, maxWords: 3 },
+  // the owner's reference looks (captionsRef.tsx draws them; only the page size is read from here)
+  editorial: { case: 'lower', size: 44, hl: 'emphasis', palette: ['#FFE600'], base: '#fff', active: 'none', bg: 'none', stroke: 0, shadow: 'none', enter: 'cut', lines: 3, maxWords: 4 },
+  luxe: { case: 'lower', size: 44, hl: 'emphasis', palette: ['#F3CF64'], base: '#fff', active: 'none', bg: 'none', stroke: 0, shadow: 'none', enter: 'cut', lines: 3, maxWords: 4 },
+  minimal: { case: 'lower', size: 58, hl: 'none', palette: ['#fff'], base: '#fff', active: 'none', bg: 'none', stroke: 0, shadow: 'none', enter: 'cut', lines: 1, maxWords: 2 },
+  pastel: { case: 'lower', size: 112, hl: 'none', palette: ['#fff'], base: '#fff', active: 'none', bg: 'none', stroke: 0, shadow: 'none', enter: 'cut', lines: 1, maxWords: 1 },
 };
 export const CAP_LOOK_IDS = Object.keys(CAP_LOOKS) as CapLookId[];
 
@@ -161,11 +167,18 @@ const stickerShadow = (size: number) => {
   return [...ring, `0 ${(r + size * 0.06).toFixed(1)}px 0 rgba(0,0,0,0.45)`].join(', ');
 };
 
-export const CaptionsLook: React.FC<{
+type CaptionsLookProps = {
   pages: Page[]; lookId: CapLookId; look: Look; centerY: number; keywords?: CaptionKey[]; lottie?: LottieMap; censor?: number[];
   /** the bottom of the face on screen (px) at the page's start, or null */
   faceBottom?: (t: number) => number | null;
-}> = ({ pages, lookId, look, centerY, keywords, lottie, censor, faceBottom }) => {
+};
+/** A caption look: the reference looks (editorial / luxe / minimal / pastel) have their own renderer. */
+export const CaptionsLook: React.FC<CaptionsLookProps> = (props) =>
+  (REF_LOOKS.has(props.lookId)
+    ? <CaptionsRef pages={props.pages} lookId={props.lookId as RefLookId} look={props.look} centerY={props.centerY} keywords={props.keywords} censor={props.censor} faceBottom={props.faceBottom} />
+    : <CaptionsLookParam {...props} />);
+
+const CaptionsLookParam: React.FC<CaptionsLookProps> = ({ pages, lookId, look, centerY, keywords, lottie, censor, faceBottom }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const lk = CAP_LOOKS[lookId] ?? CAP_LOOKS.hormozi;

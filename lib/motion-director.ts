@@ -83,7 +83,7 @@ export type EditPlanV2 = {
 };
 
 export type ProDirection = {
-  hook_style?: string; font?: string; caption_font?: string; caption_fx?: string; caption_look?: string; marker?: boolean; emoji?: "above" | "beside";
+  hook_style?: string; hook_pin?: boolean; font?: string; caption_font?: string; caption_fx?: string; caption_look?: string; marker?: boolean; emoji?: "above" | "beside";
   grade?: string; grain?: boolean; camera?: string; transitions?: string[]; break_fx?: string; end_card?: string; progress?: string;
   second?: string; moves?: { at: Cue; move: string; power?: number }[];
   /** a picked style's own scene colours (bg "style") and the surface over the video */
@@ -212,7 +212,7 @@ const TOOL_PLAYBOOK = `- HOOK (0–2.5 s): hook title (headline / slam / blocks�
 - EMOTIONAL / PERSONAL MOMENT: stay on the speaker (spotlight allowed), no scene.
 - A LONG SCENE (> ~6 s) WHERE TRUST MATTERS: give it "speaker": "left" | "right" (the face stays on screen as a sticker).
 - CLOSING: a question build ("JADI KORANG RASA…?" → "KOMEN KAT BAWAH") right before the CTA; then the end card or the spoken CTA with side words.
-- CAPTION LOOK by energy: hard sell → hormozi / beast; tutorial → popline / deep / pill; playful product → sticker / karaoke; fast talker → fill; drama / night → neon; podcast / talk → pod; TikTok-native → sweep; a scene-heavy news explainer → "captions": "subtle".
+- CAPTION LOOK by energy: hard sell → hormozi / beast; tutorial → popline / deep / pill; playful product → sticker / karaoke; fast talker → fill; drama / night → neon; podcast / talk → pod; TikTok-native → sweep; a scene-heavy news explainer → "captions": "subtle"; the premium creator look (today's most-copied: tips, opinions, stories, most talking-head videos) → editorial; beauty / fashion / premium → luxe; aesthetic product B-roll → minimal; cute / playful lifestyle → pastel.
 - Signature moments (behind, smash, spotlight, lines, crash) land hardest when rare: 2–4 per video, each on a different beat.`;
 
 /**
@@ -346,7 +346,7 @@ const PRO_SETS = {
   font: ["montserrat", "archivo", "anton", "bebas", "poppins", "inter", "playfair", "mono", "marker", "pixel", "comic", "rounded"],
   caption_fx: ["pop", "color", "box", "underline"],
   texture: ["none", "paper", "film", "crt", "halftone", "grid", "glow"],
-  caption_look: ["hormozi", "beast", "karaoke", "popline", "deep", "pill", "fill", "pod", "sticker", "sweep", "neon"],
+  caption_look: ["hormozi", "beast", "karaoke", "popline", "deep", "pill", "fill", "pod", "sticker", "sweep", "neon", "editorial", "luxe", "minimal", "pastel"],
   grade: ["warm", "punchy", "clean", "cool", "matte", "vivid"],
   camera: ["calm", "handheld", "energetic"],
   transition: ["whip", "zoom", "push", "flash", "glitch", "iris"],
@@ -387,6 +387,10 @@ const PRO_FEEL: Record<string, Record<string, string>> = {
     sticker: "CapCut sticker text: coloured words with a white outline popping in one by one — playful product hooks",
     sweep: "a red box slides from word to word — TikTok-native emphasis",
     neon: "condensed caps flickering on, the key word glowing cyan — night, tech, drama",
+    editorial: "the premium creator look: small lowercase words + ONE huge condensed keyword in the accent colour, stepped like a staircase, each word blurring in — tips, opinions, storytelling, most talking videos",
+    luxe: "the same size hierarchy with the keyword in a gold italic serif and twinkling sparkles — beauty, fashion, lifestyle, premium products, soft sell",
+    minimal: "one small lowercase word at a time, no box — aesthetic product reviews, calm vlogs, ASMR-ish B-roll",
+    pastel: "one word at a time in cycling pastel colours with twinkling stars — cute, feminine, kids, playful lifestyle",
   },
   grade: { warm: "warm, golden skin", punchy: "high contrast, saturated", clean: "bright and neutral", cool: "slightly cool, crisp", matte: "soft, lifted blacks, gentle", vivid: "very saturated, poppy" },
   camera: { calm: "steady, slow breathing push", handheld: "natural handheld float", energetic: "livelier float, bigger punches" },
@@ -502,6 +506,7 @@ export const PRO_DIRECTION = (recent: string[]) => `PRO FINISH — you are also 
 "direction": {
   "strategy": [{"at": CUE, "beat": "hook" | "pain" | "myth" | "benefits" | "how" | "proof" | "number" | "price" | "place" | "question" | "product" | "rehook" | "emotion" | "close" | "cta", "tool": ≤40 (the device you give it, e.g. "split MITOS|FAKTA", "behind PALSU", "checklist")}] (4–12) — WRITE THIS FIRST: the video's beat sheet in time order, each beat with the tool from the TOOL PLAYBOOK below that tells it best; everything after follows this plan,
   "hook_style": ${shortlist("hook_style", 3, "headline")},
+  "hook_pin": true | false — after its big moment the hook title settles small at the top and STAYS while the video plays (the promise stays on screen; it steps aside whenever a scene, headline, B-roll or side words use the top) — the most common hook of today's top creators: use it for tips, lists, tutorials, stories and reviews; false for a hard-sell hype edit or when the top is busy all the time,
   "font": face of the hook and end card — ${shortlist("font", 3)},
   "caption_font": face of the captions — ${shortlist("font", 3, undefined, "caption_font")},
   "caption_fx": ${shortlist("caption_fx", 2)},
@@ -525,7 +530,7 @@ export const PRO_DIRECTION = (recent: string[]) => `PRO FINISH — you are also 
   "captions": "big" (bold TikTok captions) | "subtle" (small caps words that build as spoken — the explainer look, when scenes carry the message),
   "fx": "full" (flashes, confetti, light breaks, automatic shakes on the big hits) | "light" (none of those — only your own "moves"; the calm news / explainer feel),
   "scenes": [SCENE] — EXPLAINER SCENES: full-screen motion-graphic scenes that cut away from the speaker while the voice keeps playing (the news / explainer TikTok style); each line, entry or sticker enters on the word that says it:
-    {"kind": "build", "at": CUE, "to": CUE, "bg": BG, "heading"?: small caps label (≤40, e.g. "1. Cara guna", "Nama dia"), "lines": [{"at": CUE, "text": ≤26, "size": "sm"|"md"|"lg"|"xl", "tone"?: TONE, "box"?: "yellow"|"black"|"white"|"accent", "enter"?: "slam" | "slide" | "type" (typewriter with a caret) | "scramble" (glyphs settle into the word — a reveal, a secret) | "letters" (letters pop in one by one) | "rise" (wipes up out of a mask) | "outline" (an outline lands, then the fill sweeps in) | "swap" (with "options": [2–3 short words] — the slot rolls through them and lands on "text": "MURAH? MAHAL?" → "BERBALOI", a guess game, a correction) | "trail" (slides in with a motion trail of fading echoes — speed, "laju", fast results) | "flip" (rotates in on its axis like a flip board — a reveal, the answer) | "drop" (falls in, squashes and bounces — weight, a heavy number, a hard fact), "fx"?: "count" (its number counts up) | "marker" (a highlighter sweeps it) | "strike" (it gets crossed out — a myth, a wrong belief, the old price) | "circle" (a hand-drawn marker loop around it) | "underline" (a hand-drawn underline) | "arrow" (a hand-drawn arrow points at it) | "box" (a hand-drawn box) | "sparkle" (stars pop around a punchline) | "roll" (its digits spin into place like an odometer — prices, totals) | "extrude" (a 3D block shadow — the big claim) | "shine" (a gloss sweeps across it) | "particles" (a burst of particles flies out as it lands — a win, a launch, a result) | "shake" (an impact shake on landing — a shock, a warning, a punch), "emoji"?: one emoji that pops on its corner (🔥 ✅ ❌ 💡 😱 👍 ⚠️ …)}] (≤6)} — numbered points, a stat that builds (a word, then the big number, then what it means), a punchline, a closing question to the viewer,
+    {"kind": "build", "at": CUE, "to": CUE, "bg": BG, "heading"?: small caps label (≤40, e.g. "1. Cara guna", "Nama dia"), "lines": [{"at": CUE, "text": ≤26, "size": "sm"|"md"|"lg"|"xl", "tone"?: TONE, "box"?: "yellow"|"black"|"white"|"accent", "enter"?: "slam" | "slide" | "type" (typewriter with a caret) | "scramble" (glyphs settle into the word — a reveal, a secret) | "letters" (letters pop in one by one) | "rise" (wipes up out of a mask) | "outline" (an outline lands, then the fill sweeps in) | "swap" (with "options": [2–3 short words] — the slot rolls through them and lands on "text": "MURAH? MAHAL?" → "BERBALOI", a guess game, a correction) | "trail" (slides in with a motion trail of fading echoes — speed, "laju", fast results) | "flip" (rotates in on its axis like a flip board — a reveal, the answer) | "drop" (falls in, squashes and bounces — weight, a heavy number, a hard fact) | "blur" (out of focus → sharp with a small rise — the premium creator entrance, calm statements), "fx"?: "count" (its number counts up) | "marker" (a highlighter sweeps it) | "strike" (it gets crossed out — a myth, a wrong belief, the old price) | "circle" (a hand-drawn marker loop around it) | "underline" (a hand-drawn underline) | "arrow" (a hand-drawn arrow points at it) | "box" (a hand-drawn box) | "sparkle" (stars pop around a punchline) | "roll" (its digits spin into place like an odometer — prices, totals) | "extrude" (a 3D block shadow — the big claim) | "shine" (a gloss sweeps across it) | "particles" (a burst of particles flies out as it lands — a win, a launch, a result) | "shake" (an impact shake on landing — a shock, a warning, a punch), "emoji"?: one emoji that pops on its corner (🔥 ✅ ❌ 💡 😱 👍 ⚠️ …)}] (≤6)} — numbered points, a stat that builds (a word, then the big number, then what it means), a punchline, a closing question to the viewer,
     {"kind": "timeline", "at": CUE, "to": CUE, "bg": BG, "kicker"?: ≤24, "title": ≤30, "entries": [{"at": CUE, "date": ≤20 (a date, a step or a "when" word), "lines": [≤24, ≤24?], "tone"?: TONE}] (≤4)} — steps, a before → after, what happens over time,
     {"kind": "collage", "at": CUE, "to": CUE, "bg": BG, "title"?: ≤22 (ransom-note letter tiles), "stickers": [{"at": CUE, "text": ≤24, "sub"?: ≤20, "kind": "note"|"strip"|"burst"|"tag", "tone"?: TONE}] (≤4)} — places / options / prices pinned up like a mood board (burst = a starburst for a price or number),
     {"kind": "card", "at": CUE, "to": CUE, "bg": BG, "style": "polaroid" | "article" | "float" | "phone", "heading"?: ≤40, "caption"?: ≤110 (the headline / point in the speaker's words), "source"?: ≤24 (only a source the speaker names), "date"?: ≤24 (only a spoken date), "badge"?: ≤14 (float, e.g. "VIRAL", "TERKINI", "BARU"), "highlight"?: [words of the caption a highlighter sweeps]} — a picture card: plan a B-roll at the same moment and its picture is shown here. "polaroid" = photo + caption; "article" = a web-news card (headline · source · date · picture) for a rule, a claim or news the speaker cites; "float" = a smaller card floating over the speaker with a badge — it may OPEN the video right under the hook title, and never covers the face; "phone" = the picture on a phone screen (an app, a shop page, a screenshot, a chat),
@@ -567,6 +572,7 @@ function cleanDirection(d: any, nWords: number, duration: number): ProDirection 
   const pick = (v: unknown, set: readonly string[]) => (typeof v === "string" && set.includes(v.trim().toLowerCase()) ? v.trim().toLowerCase() : undefined);
   const out: ProDirection = {
     hook_style: pick(d.hook_style, PRO_SETS.hook_style),
+    ...(d.hook_pin === true ? { hook_pin: true } : {}),
     font: pick(d.font, PRO_SETS.font),
     caption_font: pick(d.caption_font, PRO_SETS.font),
     caption_fx: pick(d.caption_fx, PRO_SETS.caption_fx),
@@ -701,7 +707,7 @@ function cleanScene(sc: any, nWords: number, duration: number): Record<string, u
         at: cueOr(l?.at), text, ...tone(l?.tone),
         size: ["sm", "md", "lg", "xl"].includes(l?.size) ? l.size : "md",
         ...(["yellow", "black", "white", "accent"].includes(l?.box) ? { box: l.box } : {}),
-        ...(["slam", "slide", "type", "scramble", "letters", "rise", "outline", "trail", "flip", "drop"].includes(l?.enter) ? { enter: l.enter } : {}),
+        ...(["slam", "slide", "type", "scramble", "letters", "rise", "outline", "trail", "flip", "drop", "blur"].includes(l?.enter) ? { enter: l.enter } : {}),
         ...(l?.enter === "swap" && Array.isArray(l?.options) && l.options.some((o: unknown) => clean(o, 26))
           ? { enter: "swap", options: l.options.map((o: unknown) => clean(o, 26)).filter(Boolean).slice(0, 4) } : {}),
         ...(["count", "marker", "strike", "circle", "underline", "arrow", "box", "sparkle", "roll", "extrude", "shine", "particles", "shake"].includes(l?.fx) ? { fx: l.fx } : {}),
