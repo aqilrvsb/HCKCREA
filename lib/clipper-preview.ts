@@ -122,6 +122,74 @@ export function clipPicks(seed: number, captionLook?: string | null) {
   };
 }
 
+// ── stitched clips (2–4 moments of the video in one clip, research 2026-12-03) ──
+/** one moment of a stitched clip (source seconds); a stitched clip plays its parts in order (the first opens on the hook) */
+export type ClipPart = { start: number; end: number };
+export const MAX_PARTS = 4;
+/** A clip's moments: its parts when stitched (≥ 2), else its one range. */
+export const clipParts = (c: { start: number; end: number; parts?: ClipPart[] | null }): ClipPart[] =>
+  (Array.isArray(c.parts) && c.parts.length >= 2 ? c.parts : [{ start: c.start, end: c.end }]);
+export const isStitched = (c: { parts?: ClipPart[] | null }) => Array.isArray(c.parts) && c.parts.length >= 2;
+/** How long the clip plays (the parts' lengths added up). */
+export const clipLength = (c: { start: number; end: number; parts?: ClipPart[] | null }) =>
+  clipParts(c).reduce((a, p) => a + Math.max(0, p.end - p.start), 0);
+/** Seconds two clips share (any of their parts). */
+export function partsOverlap(a: { start: number; end: number; parts?: ClipPart[] | null }, b: { start: number; end: number; parts?: ClipPart[] | null }): number {
+  let n = 0;
+  for (const x of clipParts(a)) for (const y of clipParts(b)) n += Math.max(0, Math.min(x.end, y.end) - Math.max(x.start, y.start));
+  return n;
+}
+/** Parts from a client / model: 2–4 ranges inside the source (each ≥ 2 s, none overlapping), in play order — else null. */
+export function cleanParts(raw: unknown, dur: number): ClipPart[] | null {
+  if (!Array.isArray(raw) || raw.length < 2) return null;
+  const out: ClipPart[] = [];
+  for (const p of raw.slice(0, MAX_PARTS)) {
+    const s = Math.max(0, Number((p as ClipPart)?.start)), e = Math.min(dur || Infinity, Number((p as ClipPart)?.end));
+    if (!Number.isFinite(s) || !Number.isFinite(e) || e - s < 2) return null;
+    if (out.some((q) => Math.min(q.end, e) - Math.max(q.start, s) > 0.3)) return null;
+    out.push({ start: Math.round(s * 100) / 100, end: Math.round(e * 100) / 100 });
+  }
+  return out.length >= 2 ? out : null;
+}
+
+/** A stitched clip's words on its own timeline (part after part); `bounds` = where each part starts on it. */
+export function stitchedWords(lines: TLine[], parts: ClipPart[]): { words: PWord[]; aligned: boolean; bounds: number[] } {
+  const words: PWord[] = [];
+  const bounds: number[] = [];
+  let aligned = true, acc = 0;
+  for (const p of parts) {
+    bounds.push(r3(acc));
+    const got = previewWords(lines, p.start, p.end);
+    aligned &&= got.aligned;
+    for (const w of got.words) words.push({ w: w.w, t: r3(w.t + acc), e: r3(w.e + acc) });
+    acc += p.end - p.start;
+  }
+  return { words, aligned, bounds };
+}
+
+/** The preview timeline of a stitched clip: each part on its own (pauses cut like any clip), one after another — a
+ *  jump cut at every join. Segments are in seconds from `clipStart` (the earliest part), like a plain clip's. */
+export function stitchedTimeline(words: PWord[], parts: ClipPart[], clipStart: number, o: { jumpcut: boolean; aligned: boolean }): Timeline {
+  const segs: Timeline["segs"] = [];
+  const tw: Timeline["words"] = [];
+  const cuts: number[] = [];
+  let acc = 0, at = 0;
+  parts.forEach((p, k) => {
+    const len = p.end - p.start;
+    const idx: number[] = [];
+    const ws: PWord[] = [];
+    words.forEach((w, i) => { if (w.t >= acc - 0.01 && w.t < acc + len) { idx.push(i); ws.push({ w: w.w, t: r3(w.t - acc), e: r3(Math.min(len, w.e - acc)) }); } });
+    const tl = previewTimeline(ws, len, { flash: null, jumpcut: o.jumpcut, aligned: o.aligned });
+    if (k > 0) cuts.push(r3(at));
+    for (const sg of tl.segs) segs.push({ a: r3(p.start - clipStart + sg.a), b: r3(p.start - clipStart + sg.b), at: r3(at + sg.at) });
+    for (const c of tl.cuts) cuts.push(r3(at + c));
+    for (const w of tl.words) tw.push({ ...w, t: r3(w.t + at), e: r3(w.e + at), si: idx[w.si] ?? w.si });
+    acc += len;
+    at += tl.dur;
+  });
+  return { segs, words: tw, dur: r3(at), cuts: [...new Set(cuts)].sort((a, b) => a - b), flashAt: null };
+}
+
 /** The clip's cold open as the render route accepts it (source seconds), or null. */
 export function clipFlash(c: { start: number; end: number; flash?: { start: number; end: number } | null }, coldOpen: boolean) {
   const fs0 = Number(c.flash?.start), fe0 = Number(c.flash?.end);

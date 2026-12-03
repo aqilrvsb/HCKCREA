@@ -79,7 +79,7 @@ export async function POST(req: Request) {
     if (lines.length < 3) throw new Error("Transkrip video ini tidak dapat dibaca — analisa semula video.");
     const heatmap: HeatPoint[] = (Array.isArray(a.heatmap) ? a.heatmap : []).filter((h) => h && h.end > h.start);
     const options = cleanOptions({ ...(row.metadata?.options || {}), count: want });
-    const taken = have.map((c) => ({ start: Number(c.start), end: Number(c.end), title: c.title }));
+    const taken = have.map((c) => ({ start: Number(c.start), end: Number(c.end), title: c.title, ...(Array.isArray(c.parts) && c.parts.length >= 2 ? { parts: c.parts } : {}) }));
     const res = await withDeadline(t0 + BUDGET_MS, () => directClips({
       meta: { title: a.title ?? null, channel: a.channel ?? null, duration: Number(a.duration) || lines[lines.length - 1].end, language: a.language ?? null },
       heatmap, lines, options, deadline: t0 + BUDGET_MS, exclude: taken,

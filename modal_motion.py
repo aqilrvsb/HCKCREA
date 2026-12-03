@@ -3801,9 +3801,19 @@ def _visual_check(clips: list, src: str, p: dict, d: Path, uid: str, hid: str) -
         s0, e0 = float(c.get("start") or 0), float(c.get("end") or 0)
         if e0 - s0 < 3:
             return None
+        # a stitched clip: the 6 frames come from its moments (not the gaps between them)
+        rngs = [(float(q["start"]), float(q["end"])) for q in (c.get("parts") or []) if isinstance(q, dict)] or [(s0, e0)]
+        tot = sum(b - a for a, b in rngs) or 1.0
+
+        def at(x: float) -> float:
+            for a_, b_ in rngs:
+                if x <= b_ - a_:
+                    return a_ + x
+                x -= b_ - a_
+            return rngs[-1][1] - 0.1
         got = []
         for j in range(6):
-            t = s0 + (e0 - s0) * (j + 0.5) / 6
+            t = at(tot * (j + 0.5) / 6)
             f = d / f"vis_{k}_{j}.jpg"
             try:
                 subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", f"{t:.2f}", "-i", src, "-frames:v", "1", "-vf", "scale=480:-2",
@@ -4747,16 +4757,22 @@ def _cold_open(src: Path, words: list, fs: float, fe: float, d: Path):
     return out, nw
 
 
-def _clip_prepare(p: dict, d: Path) -> dict:
-    """CLIPPER render, before the Edit Video pipeline: the clip's segment, reframed, with its own word timings."""
-    c = p.get("clip") or {}
-    start, end = float(c.get("start") or 0), float(c.get("end") or 0)
-    if not (end - start >= 3):
-        raise RuntimeError("Klip terlalu pendek.")
-    _progress("download", 3)
-    seg = d / "segment.mp4"
+def _split_at(segs: list, joins: list) -> list:
+    """Kept segments split at a stitched clip's joins (so every join is a cut the camera changes on)."""
+    out = []
+    for s, e in segs:
+        cur = s
+        for b in joins:
+            if cur + 0.2 < b < e - 0.2:
+                out.append([cur, b])
+                cur = b
+        out.append([cur, e])
+    return out
+
+
+def _clip_fetch(p: dict, c: dict, start: float, end: float, seg: Path) -> Path:
+    """One range of the source (seconds) → seg: our B2 copy when it's there, else straight from YouTube."""
     if c.get("source_type") == "youtube":
-        # our B2 copy of the video when it's ready (no YouTube call), else the segment straight from YouTube
         mu = str(c.get("media_url") or "")
         got = False
         if mu.startswith("https://") and _remote_ok(mu):
@@ -4769,6 +4785,60 @@ def _clip_prepare(p: dict, d: Path) -> dict:
             seg.write_bytes(_yt_call("segment", str(c.get("url")), {"start": start, "end": end}, p.get("yt_auth"))["data"])
     else:
         _media_segment(str(c.get("media_url") or c.get("url")), start, end, seg)
+    return seg
+
+
+def _clip_stitch(p: dict, c: dict, parts: list, d: Path, seg: Path) -> list:
+    """A stitched clip: every moment fetched (side by side) and joined in play order — the joins (seconds on the joined
+    clip) are returned. All parts come from one source: the same frame size; a part without sound gets silence."""
+    from concurrent.futures import ThreadPoolExecutor
+    files = [d / f"part_{k}.mp4" for k in range(len(parts))]
+    with ThreadPoolExecutor(4) as ex:
+        list(ex.map(lambda a: _clip_fetch(p, c, a[1][0], a[1][1], files[a[0]]), list(enumerate(parts))))
+    infos = [_probe(f) for f in files]
+    W, H = infos[0]["w"] or 1920, infos[0]["h"] or 1080
+    ins, fc, joins, acc = [], "", [], 0.0
+    for k, (f, inf) in enumerate(zip(files, infos)):
+        ins += ["-i", str(f)]
+        fc += f"[{k}:v]scale={W}:{H}:force_original_aspect_ratio=decrease,pad={W}:{H}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,setpts=PTS-STARTPTS[v{k}];"
+        if inf.get("audio"):
+            fc += f"[{k}:a]aresample=48000,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS[a{k}];"
+        else:
+            fc += f"anullsrc=r=48000:cl=stereo,atrim=0:{inf['duration']:.3f}[a{k}];"
+        if k:
+            joins.append(round(acc, 3))
+        acc += inf["duration"]
+    fc += "".join(f"[v{k}][a{k}]" for k in range(len(files))) + f"concat=n={len(files)}:v=1:a=1[v][a]"
+    _run(["ffmpeg", "-v", "error", "-y", *ins, "-filter_complex", fc, "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-preset", "veryfast",
+          "-crf", "17", "-c:a", "aac", "-b:a", "192k", str(seg)], "stitch", 900)
+    print(f"stitched {len(parts)} moments → {acc:.1f} s (joins {joins})", flush=True)
+    return joins
+
+
+def _clip_prepare(p: dict, d: Path) -> dict:
+    """CLIPPER render, before the Edit Video pipeline: the clip's segment, reframed, with its own word timings."""
+    c = p.get("clip") or {}
+    start, end = float(c.get("start") or 0), float(c.get("end") or 0)
+    # a stitched clip: 2–4 moments (source seconds) joined in play order — its words / turns are on the joined clip
+    parts = []
+    for q in (c.get("parts") or [])[:4]:
+        try:
+            a_, b_ = float(q["start"]), float(q["end"])
+        except Exception:  # noqa: BLE001
+            continue
+        if b_ - a_ >= 2:
+            parts.append((a_, b_))
+    stitched = len(parts) >= 2
+    span = sum(b_ - a_ for a_, b_ in parts) if stitched else end - start
+    if not (span >= 3):
+        raise RuntimeError("Klip terlalu pendek.")
+    _progress("download", 3)
+    seg = d / "segment.mp4"
+    joins = []
+    if stitched:
+        joins = _clip_stitch(p, c, parts, d, seg)
+    else:
+        _clip_fetch(p, c, start, end, seg)
     lang = c.get("language") or p.get("language")
     # the analysis already transcribed this clip (Whisper turbo + alignment over the whole video): the render route
     # hands over its words (clip seconds, the very words the Studio preview showed) — no GPU call for this clip
@@ -4778,7 +4848,7 @@ def _clip_prepare(p: dict, d: Path) -> dict:
             s_, t_, e_ = str(w.get("w") or "").strip(), float(w["t"]), float(w.get("e") or w["t"])
         except Exception:  # noqa: BLE001
             continue
-        if s_ and 0 <= t_ <= (end - start) + 0.5:
+        if s_ and 0 <= t_ <= span + 0.5:
             given.append({"w": s_[:40], "t": round(t_, 3), "e": round(max(e_, t_ + 0.05), 3)})
     # else the clip's words on the GPU engine (Whisper turbo + alignment), running while the camera is planned
     asr_call = None
@@ -4848,7 +4918,14 @@ def _clip_prepare(p: dict, d: Path) -> dict:
         # aligned word edges are tight: a dropped "erm" / long breath shows as a gap — trim from 0.45 s
         sg, kept = _clip_segments(words, info["duration"], 0.45 if aligned else 0.6)
         if sg and info["duration"] - sum(e - s for s, e in sg) > 0.8:  # worth a cut
+            if joins:
+                sg = _split_at(sg, joins)
             words, _ = _remap_words(kept, sg)
+            segs = [[round(s, 3), round(e, 3)] for s, e in sg]
+    if joins and segs is None and words:
+        # nothing to trim: the joins alone are the cuts (no time removed, the words keep their times)
+        sg = _split_at([[0.0, info["duration"]]], joins)
+        if len(sg) > 1:
             segs = [[round(s, 3), round(e, 3)] for s, e in sg]
     return {"_src": str(src), "_info": info, "words": words, "segs": segs, "span": info["duration"],
             "captions": p.get("captions"), "reframe": rep}

@@ -13,7 +13,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Check, ChevronDown, Copy, Download, Flame, Link2, Loader2, Play, Plus, Radio, ScissorsLineDashed, Search, Square, Trash2, Upload, X } from "lucide-react";
 import ClipPreview, { ClipBrollEditor, ClipCaptionEditor, brollFixFor, type BrollFix, type CapFix } from "./clipper-preview";
-import { MAX_OWN_CLIPS, clipKey, ownClipsOf, overlayNoteOf, overlaySig, type OverlayStyle, type OwnClip, type VisualMode } from "@/lib/clipper-preview";
+import { MAX_OWN_CLIPS, clipKey, clipLength, clipParts, isStitched, ownClipsOf, overlayNoteOf, overlaySig, type ClipPart, type OverlayStyle, type OwnClip, type VisualMode } from "@/lib/clipper-preview";
 import { uploadOwn } from "@/lib/upload-own";
 import { LOCK_CAPTION_LOOKS } from "@/lib/motion-manual";
 import { uploadImage } from "@/lib/upload-image";
@@ -56,6 +56,8 @@ type Clip = {
   brollFix?: BrollFix | null;
   /** the "➕ Cari lagi klip" round that found it (none = the first analysis) */
   batch?: number;
+  /** a stitched clip: 2–4 moments played in this order (start / end = their span) */
+  parts?: ClipPart[];
 };
 type Render = { id: string; status: string; url: string | null; title: string; start: number | null };
 type Job = {
@@ -129,15 +131,15 @@ function Heatmap({ a, clips, picked, onPick, newest }: { a: NonNullable<Job["ana
   return (
     <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" className="w-full h-14 rounded-lg" style={{ background: "rgba(0,0,0,0.25)" }}>
       {path && <path d={path} fill="rgba(168,85,247,0.35)" stroke="#a855f7" strokeWidth={1.5} vectorEffect="non-scaling-stroke" />}
-      {clips.map((c, i) => (
-        <rect key={i} x={(c.start / dur) * W} y={0} width={Math.max(3, ((c.end - c.start) / dur) * W)} height={H}
-          // ticked = pink; the latest "➕ Cari lagi klip" round = green; the rest = faint
+      {clips.flatMap((c, i) => clipParts(c).map((p, k) => (
+        <rect key={`${i}-${k}`} x={(p.start / dur) * W} y={0} width={Math.max(3, ((p.end - p.start) / dur) * W)} height={H}
+          // ticked = pink; the latest "➕ Cari lagi klip" round = green; the rest = faint (a stitched clip: each of its moments)
           fill={picked.has(i) ? "rgba(236,72,153,0.45)" : newest && c.batch === newest ? "rgba(34,197,94,0.30)" : "rgba(255,255,255,0.12)"}
           stroke={picked.has(i) ? "#ec4899" : newest && c.batch === newest ? "#22c55e" : "none"}
           style={{ cursor: "pointer" }} onClick={() => onPick(i)}>
-          <title>{`${i + 1}. ${c.title} (${fmt(c.start)}–${fmt(c.end)})${newest && c.batch === newest ? " · BARU" : ""}`}</title>
+          <title>{`${i + 1}. ${c.title} (${fmt(p.start)}–${fmt(p.end)})${isStitched(c) ? ` · momen ${k + 1}/${clipParts(c).length}` : ""}${newest && c.batch === newest ? " · BARU" : ""}`}</title>
         </rect>
-      ))}
+      )))}
     </svg>
   );
 }
@@ -167,7 +169,7 @@ export default function ClipperTab({ projectId }: { projectId?: string }) {
   const [openId, setOpenId] = useState<string | null>(null);
   const [edits, setEdits] = useState<Record<string, Record<number, Partial<Clip>>>>({});
   const [picked, setPicked] = useState<Record<string, number[]>>({});
-  const [preview, setPreview] = useState<{ job: string; i: number } | null>(null);
+  const [preview, setPreview] = useState<{ job: string; i: number; part?: number } | null>(null);
   const [played, setPlayed] = useState<string | null>(null); // a finished clip playing inline (render id)
   const [capOpen, setCapOpen] = useState<string | null>(null); // "<job>:<clip index>" whose caption editor is open
   const [brollOpen, setBrollOpen] = useState<string | null>(null); // "<job>:<clip index>" whose B-roll editor is open
@@ -455,7 +457,7 @@ export default function ClipperTab({ projectId }: { projectId?: string }) {
     editClip(i, { [which]: v } as Partial<Clip>);
   };
   const selClips = clips.filter((_, i) => pickSet.has(i));
-  const selSec = selClips.reduce((a, c) => a + Math.ceil(c.end - c.start), 0);
+  const selSec = selClips.reduce((a, c) => a + Math.ceil(clipLength(c)), 0);
   const estimate = rate ? Math.round(selSec * rate * 100) / 100 : null;
   const renderOf = (c: Clip) => job?.renders.filter((r) => r.start !== null && Math.abs((r.start as number) - c.start) < 0.05) ?? [];
   const doneRenders = job?.renders.filter((r) => r.status === "done" && r.url) ?? [];
@@ -478,7 +480,8 @@ export default function ClipperTab({ projectId }: { projectId?: string }) {
           job_id: job.id,
           project_id: projectId,
           clips: selClips.map((c) => ({
-            start: c.start, end: c.end, title: c.title, hook: c.hook, flash: c.flash ?? null,
+            start: c.start, end: c.end, title: c.title, hook: c.hook, flash: isStitched(c) ? null : c.flash ?? null,
+            ...(isStitched(c) ? { parts: c.parts } : {}),
             // the caption corrections, when made on this very clip (not before a start / end nudge)
             ...(c.capFix && c.capFix.key === clipKey(c.start, c.end)
               ? { caption_fix: { words: c.capFix.words, fix: Object.entries(c.capFix.fix).map(([k, v]) => [Number(k), v]) } } : {}),
@@ -1141,7 +1144,15 @@ export default function ClipperTab({ projectId }: { projectId?: string }) {
                             {newest > 0 && c.batch === newest && (
                               <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded-md text-white" style={{ background: "#22c55e" }} title="Dijumpai oleh 'Cari lagi klip' yang terakhir">BARU</span>
                             )}
-                            <span className="text-[11px] font-bold text-[var(--color-text-secondary)]">#{i + 1} · {fmt(c.start)}–{fmt(c.end)} · {Math.round(c.end - c.start)}s</span>
+                            {isStitched(c) ? (
+                              <>
+                                <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded-md text-white" style={{ background: "#8b5cf6" }}
+                                  title="Klip gabung: momen dari beberapa tempat dalam video, disambung jadi satu klip">🧩 {clipParts(c).length} momen</span>
+                                <span className="text-[11px] font-bold text-[var(--color-text-secondary)]">#{i + 1} · {Math.round(clipLength(c))}s</span>
+                              </>
+                            ) : (
+                              <span className="text-[11px] font-bold text-[var(--color-text-secondary)]">#{i + 1} · {fmt(c.start)}–{fmt(c.end)} · {Math.round(c.end - c.start)}s</span>
+                            )}
                             {typeof c.interest === "number" && c.interest > 0 && <span className="text-[10px] text-[var(--color-text-muted)]">{job.source?.type === "youtube" ? "replay" : "tenaga"} {Math.round(c.interest * 100)}%</span>}
                             {c.scores && (
                               <span className="text-[10px] text-[var(--color-text-muted)]" title="Penilaian AI (0–10): hook 3 saat pertama · faham tanpa konteks · nilai/emosi · penutup padu">
@@ -1173,10 +1184,20 @@ export default function ClipperTab({ projectId }: { projectId?: string }) {
                           {c.reason && <p className="text-[11px] text-[var(--color-text-secondary)] leading-snug">💡 {c.reason}</p>}
                           {c.quote && <p className="text-[11px] italic text-[var(--color-text-muted)] leading-snug">“{c.quote}”</p>}
                           <div className="flex items-center gap-1.5 flex-wrap">
-                            <span className="text-[10px] font-bold text-[var(--color-text-muted)]">Mula</span>
-                            {[-5, -1, 1, 5].map((x) => <Chip key={`s${x}`} active={false} onClick={() => nudge(i, "start", x)}>{x > 0 ? `+${x}` : x}s</Chip>)}
-                            <span className="text-[10px] font-bold text-[var(--color-text-muted)] ml-2">Tamat</span>
-                            {[-5, -1, 1, 5].map((x) => <Chip key={`e${x}`} active={false} onClick={() => nudge(i, "end", x)}>{x > 0 ? `+${x}` : x}s</Chip>)}
+                            {isStitched(c) ? (
+                              // a stitched clip: its moments in play order (each one opens in "Tonton")
+                              clipParts(c).map((p, k) => (
+                                <Chip key={`p${k}`} active={isPrev && (preview?.part ?? 0) === k} onClick={() => setPreview({ job: job.id, i, part: k })}
+                                  title={`Tonton momen ${k + 1}`}>{k + 1}) {fmt(p.start)}–{fmt(p.end)}</Chip>
+                              ))
+                            ) : (
+                              <>
+                                <span className="text-[10px] font-bold text-[var(--color-text-muted)]">Mula</span>
+                                {[-5, -1, 1, 5].map((x) => <Chip key={`s${x}`} active={false} onClick={() => nudge(i, "start", x)}>{x > 0 ? `+${x}` : x}s</Chip>)}
+                                <span className="text-[10px] font-bold text-[var(--color-text-muted)] ml-2">Tamat</span>
+                                {[-5, -1, 1, 5].map((x) => <Chip key={`e${x}`} active={false} onClick={() => nudge(i, "end", x)}>{x > 0 ? `+${x}` : x}s</Chip>)}
+                              </>
+                            )}
                             <span className="ml-auto flex gap-1.5">
                               <Chip active={isPrev} onClick={() => setPreview(isPrev ? null : { job: job.id, i })}><Play className="w-3.5 h-3.5" />{isPrev ? "Tutup" : "Tonton"}</Chip>
                               <Chip active={brollOpen === `${job.id}:${i}`} onClick={() => setBrollOpen(brollOpen === `${job.id}:${i}` ? null : `${job.id}:${i}`)}
@@ -1203,16 +1224,16 @@ export default function ClipperTab({ projectId }: { projectId?: string }) {
                             <ClipCaptionEditor jobId={job.id} clip={c} theme={THEME} onClose={() => setCapOpen(null)}
                               onChange={(cf) => editClip(i, { capFix: cf })} />
                           )}
-                          {isPrev && (
+                          {isPrev && ((pp) => (
                             <div className="rounded-lg overflow-hidden bg-black aspect-video max-w-xl">
                               {job.source?.type === "youtube" && (job.analysis?.video_id || job.source.video_id) ? (
-                                <iframe className="w-full h-full" title={c.title} allow="autoplay; encrypted-media; picture-in-picture" allowFullScreen
-                                  src={`https://www.youtube.com/embed/${job.analysis?.video_id || job.source.video_id}?start=${Math.floor(c.start)}&end=${Math.ceil(c.end)}&autoplay=1&rel=0`} />
+                                <iframe key={`${pp.start}`} className="w-full h-full" title={c.title} allow="autoplay; encrypted-media; picture-in-picture" allowFullScreen
+                                  src={`https://www.youtube.com/embed/${job.analysis?.video_id || job.source.video_id}?start=${Math.floor(pp.start)}&end=${Math.ceil(pp.end)}&autoplay=1&rel=0`} />
                               ) : job.analysis?.media_url ? (
-                                <video className="w-full h-full" controls autoPlay src={`${job.analysis.media_url}#t=${c.start},${c.end}`} />
+                                <video key={`${pp.start}`} className="w-full h-full" controls autoPlay src={`${job.analysis.media_url}#t=${pp.start},${pp.end}`} />
                               ) : null}
                             </div>
-                          )}
+                          ))(clipParts(c)[Math.min(clipParts(c).length - 1, preview?.part ?? 0)])}
                           {rs.filter((r) => r.status === "done" && r.url && played === r.id).map((r) => (
                             <div key={r.id} className="flex items-end gap-3 flex-wrap">
                               <video className="rounded-lg bg-black" style={{ width: 220, aspectRatio: "9 / 16" }} controls autoPlay playsInline preload="metadata" src={r.url!} />

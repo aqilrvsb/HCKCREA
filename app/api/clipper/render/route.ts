@@ -7,7 +7,7 @@ import { costFor, motionStart, newPlanToken, round2, siteUrl, type EditInput } f
 import { LOCK_CAPTION_LOOKS, type LockCaptionLook, type MotionLocks } from "@/lib/motion-manual";
 import { CLIPPER_JOB_TAB, CLIPPER_TAB, MAX_RENDER_CLIPS, clipContext, clipperYoutubeAuth, type ClipperAnalysis } from "@/lib/clipper";
 import {
-  clipFlash, clipKey, clipSeed, coverSig, hookSecOf, hookTo, overlayNoteOf, overlaySig, overlayStyleOf, ownClipsOf, previewWords, rollOf, visualModeOf,
+  cleanParts, clipFlash, clipKey, clipSeed, coverSig, stitchedWords, type ClipPart, hookSecOf, hookTo, overlayNoteOf, overlaySig, overlayStyleOf, ownClipsOf, previewWords, rollOf, visualModeOf,
   type CoverRef, type PolishRef, type TLine,
 } from "@/lib/clipper-preview";
 import { HEADLINE_VERSION } from "@/lib/motion-headline";
@@ -116,28 +116,38 @@ export async function POST(req: Request) {
   // from there instead of transcribing itself on a GPU again (~20 s faster, no GPU queue in a 50-clip batch) — the
   // very words the Studio preview shows. YouTube captions carry no real word timings: those clips still transcribe.
   const tlines = /^whisper/i.test(String(a.caption_source || "")) ? await transcriptLines(a.transcript_url) : null;
-  const clipWords = (s: number, e: number) => {
+  const clipWords = (s: number, e: number, parts?: ClipPart[] | null) => {
     if (!tlines) return null;
-    const { words, aligned } = previewWords(tlines, s, e);
+    // a stitched clip: its moments' words on its own timeline (part after part)
+    const { words, aligned } = parts ? stitchedWords(tlines, parts) : previewWords(tlines, s, e);
     return aligned && words.length >= 3 ? words.slice(0, 3000).map((w) => ({ w: w.w, t: w.t, e: w.e })) : null;
   };
 
   // the analysis' speaker turns [[s, e, "S1"], …] (source seconds) → one clip's, in clip seconds
-  const turnsIn = (all: unknown, s: number, e: number) =>
+  const turnsIn = (all: unknown, s: number, e: number, at = 0) =>
     (Array.isArray(all) ? all : [])
       .filter((t: any) => Array.isArray(t) && Number(t[1]) > s && Number(t[0]) < e)
-      .map((t: any) => ({ s: Math.round(Math.max(0, Number(t[0]) - s) * 100) / 100, e: Math.round((Math.min(e, Number(t[1])) - s) * 100) / 100, spk: String(t[2]) }))
+      .map((t: any) => ({ s: Math.round((at + Math.max(0, Number(t[0]) - s)) * 100) / 100, e: Math.round((at + Math.min(e, Number(t[1])) - s) * 100) / 100, spk: String(t[2]) }))
       .slice(0, 400);
+  // a stitched clip's turns, part after part on its own timeline
+  const turnsOf = (all: unknown, c: { start: number; end: number; parts?: ClipPart[] | null }) => {
+    if (!c.parts) return turnsIn(all, c.start, c.end);
+    let at = 0;
+    return c.parts.flatMap((p) => { const t = turnsIn(all, p.start, p.end, at); at += p.end - p.start; return t; }).slice(0, 400);
+  };
 
   // the clips
   const dur = Number(a.duration) || 0;
   const clips = (Array.isArray(b?.clips) ? b.clips : []).slice(0, MAX_CLIPS).map((c: any) => {
-    const start = Math.max(0, Number(c?.start) || 0);
-    const end = Math.min(dur || Infinity, Number(c?.end) || 0);
+    // a stitched clip (2–4 moments, in play order): start / end = their span, no cold open (its first moment is the hook)
+    const parts = cleanParts(c?.parts, dur);
+    const start = parts ? Math.min(...parts.map((p) => p.start)) : Math.max(0, Number(c?.start) || 0);
+    const end = parts ? Math.max(...parts.map((p) => p.end)) : Math.min(dur || Infinity, Number(c?.end) || 0);
     // the cold open must sit inside the (possibly nudged) clip, past its opening (the preview applies the same rule)
-    const flash = clipFlash({ start, end, flash: c?.flash }, coldOpen);
+    const flash = parts ? null : clipFlash({ start, end, flash: c?.flash }, coldOpen);
     return {
-      start: Math.round(start * 100) / 100, end: Math.round(end * 100) / 100,
+      start: Math.round(start * 100) / 100, end: Math.round(end * 100) / 100, parts,
+      len: parts ? parts.reduce((a, p) => a + p.end - p.start, 0) : end - start,
       title: String(c?.title ?? "").replace(/\s+/g, " ").trim().slice(0, 90) || "Klip",
       hook: String(c?.hook ?? "").replace(/\s+/g, " ").trim().slice(0, 60),
       flash,
@@ -161,7 +171,7 @@ export async function POST(req: Request) {
         }
         : null,
     };
-  }).filter((c: { start: number; end: number }) => c.end - c.start >= 3 && c.end - c.start <= 120);
+  }).filter((c: { len: number }) => c.len >= 3 && c.len <= 120);
   if (!clips.length) return NextResponse.json({ error: "Pilih sekurang-kurangnya satu klip (3–120 saat)." }, { status: 400 });
 
   const rate = await priceFor(user.id, "motion", "motion");
@@ -179,7 +189,7 @@ export async function POST(req: Request) {
   let short: number | null = null;
   let skipped = 0; // clips the credit didn't cover
   const ready = await Promise.all(clips.map(async (c: (typeof clips)[number], k: number): Promise<Prepared | null> => {
-    const len = c.end - c.start;
+    const len = c.len;
     const estimate = round2(costFor(len, rate));
     const planToken = newPlanToken();
     const seed = clipSeed(job.id, c.start, c.end);
@@ -262,7 +272,7 @@ export async function POST(req: Request) {
       metadata: {
         feature: "motion-edit", model: "clipper", stage: "queued", rate, reserved: estimate, input, plan_token: planToken, aspectRatio: "9:16",
         renderer: "hyperframes",
-        clipper: { job_id: job.id, start: c.start, end: c.end, title: c.title, hook: c.hook, mode, frame, source_title: a.title ?? null,
+        clipper: { job_id: job.id, start: c.start, end: c.end, ...(c.parts ? { parts: c.parts } : {}), title: c.title, hook: c.hook, mode, frame, source_title: a.title ?? null,
           ...(osig ? { overlay: osig } : {}), ...(hookOn && hookSec ? { hook_sec: hookSec } : {}), ...(csig ? { visual: visualMode } : {}),
           ...(style ? { style: style.name, style_id: style.id } : {}) },
       },
@@ -312,9 +322,11 @@ export async function POST(req: Request) {
         seed: clipSeed(job.id, c.start, c.end),
         ...(c.flash ? { flash: c.flash } : {}),
         // the clip's words from the analysis (clip seconds) — Modal skips its own transcription
-        ...((): { words?: { w: string; t: number; e: number }[] } => { const w = clipWords(c.start, c.end); return w ? { words: w } : {}; })(),
+        ...((): { words?: { w: string; t: number; e: number }[] } => { const w = clipWords(c.start, c.end, c.parts); return w ? { words: w } : {}; })(),
+        // a stitched clip: Modal cuts these moments and joins them (source seconds, play order)
+        ...(c.parts ? { parts: c.parts } : {}),
         // who speaks when inside this clip (clip seconds) — the camera cuts on speaker turns
-        turns: turnsIn(a.turns, c.start, c.end),
+        turns: turnsOf(a.turns, c),
         // "Suara sahaja": no face track (the speaker is covered)
         ...(csig ? { visual: { mode: visualMode } } : {}),
         ...(wmText || wmImage ? { watermark: { ...(wmText ? { text: wmText } : {}), ...(wmImage ? { image: wmImage } : {}) } } : {}),

@@ -7,7 +7,7 @@ import { getMotionConfig } from "@/lib/motion";
 import { HEADLINE_VERSION, applySpelling, enrichHeadlines, fixHeadlineWords, spellPairs, type HeadlinePlan } from "@/lib/motion-headline";
 import { fixTranscript } from "@/lib/motion-captions";
 import { ingredientShots } from "@/lib/motion-ingredients";
-import { clipKey, clipSeed, previewWords, type PolishHeadline, type PolishRef, type SrcFaces, type TLine } from "@/lib/clipper-preview";
+import { cleanParts, clipKey, clipSeed, previewWords, stitchedWords, type PolishHeadline, type PolishRef, type SrcFaces, type TLine } from "@/lib/clipper-preview";
 import { coverShots, coverSig, ownClipsOf, rollOf, visualModeOf, type CoverRef } from "@/lib/clipper-cover";
 import { clipContext } from "@/lib/clipper";
 import { hookSecOf, overlayHeadlines, overlayNoteOf, overlaySig, overlayStyleOf, styleHeadlines } from "@/lib/clipper-overlay";
@@ -70,8 +70,12 @@ export async function POST(req: Request) {
   }
   const b = await req.json().catch(() => ({} as any));
   const jobId = String(b?.job_id || "");
-  const start = Number(b?.start), end = Number(b?.end);
-  if (!/^[0-9a-f-]{36}$/i.test(jobId) || !Number.isFinite(start) || !Number.isFinite(end) || end - start < 3 || end - start > 130) {
+  let start = Number(b?.start), end = Number(b?.end);
+  // a stitched clip (2–4 moments): its parts in play order; start / end = their span
+  const parts = cleanParts(b?.parts, Infinity);
+  if (parts) { start = Math.min(...parts.map((p) => p.start)); end = Math.max(...parts.map((p) => p.end)); }
+  const clipDur = parts ? parts.reduce((a, p) => a + p.end - p.start, 0) : end - start;
+  if (!/^[0-9a-f-]{36}$/i.test(jobId) || !Number.isFinite(start) || !Number.isFinite(end) || clipDur < 3 || clipDur > 130) {
     return NextResponse.json({ error: "Klip tidak sah." }, { status: 400 });
   }
   const admin = createAdminClient();
@@ -82,7 +86,7 @@ export async function POST(req: Request) {
   const url = String((job as any).metadata?.analysis?.transcript_url || "");
   const lines = url.startsWith("https://") ? await transcript(url) : null;
   if (!lines) return NextResponse.json({ error: "Transkrip analisa ini tiada — pratonton tak dapat dibuat." }, { status: 409 });
-  const { words, aligned } = previewWords(lines, start, end);
+  const { words, aligned } = parts ? stitchedWords(lines, parts) : previewWords(lines, start, end);
 
   const key = clipKey(start, end);
   const meta = (job as any).metadata ?? {};
@@ -95,7 +99,7 @@ export async function POST(req: Request) {
   // the polish and the caption corrections side by side: the preview shows the corrected captions (the render
   // applies these same corrections) and no headline carries a misheard word
   const makePolish = (): Promise<Polished> => Promise.all([
-    clipPolish(words.map((w, i) => ({ i, ...w })), end - start, String(b?.title ?? "").replace(/\s+/g, " ").trim().slice(0, 90), Date.now() + 90_000, context),
+    clipPolish(words.map((w, i) => ({ i, ...w })), clipDur, String(b?.title ?? "").replace(/\s+/g, " ").trim().slice(0, 90), Date.now() + 90_000, context),
     fixTranscript(words.map((w, i) => ({ i, w: w.w })), context || undefined, language).catch(() => [] as [number, string][]),
     // every ingredient the speaker names gets its picture on that word (required)
     ingredientShots(words, context || String(b?.title ?? ""), { deadline: Date.now() + 70_000 }).catch(() => []),
@@ -138,7 +142,7 @@ export async function POST(req: Request) {
       const fx0 = new Map(refFits && Array.isArray(ref!.fixes) ? ref!.fixes : []);
       variantP = overlayHeadlines({
         base: polishing ? polishing.then((p) => (p.headlines ?? []) as HeadlinePlan[]) : (ref!.headlines ?? []) as HeadlinePlan[],
-        words: words.map((w, i) => ({ i, w: fx0.has(i) ? String(fx0.get(i)) : w.w, t: w.t })), duration: end - start,
+        words: words.map((w, i) => ({ i, w: fx0.has(i) ? String(fx0.get(i)) : w.w, t: w.t })), duration: clipDur,
         title: String(b?.title ?? "").replace(/\s+/g, " ").trim().slice(0, 90), context, style, note,
         hookSec: hookSecOf(b?.overlay?.hook_sec), deadline: Date.now() + 90_000,
       }).then((h) => ({ headlines: h as PolishHeadline[], at: Date.now() })).catch(() => undefined).finally(() => VARIANTS.delete(vkey));
@@ -167,7 +171,17 @@ export async function POST(req: Request) {
   }
   const [polished, newFx, made, madeCover] = await Promise.all([
     polishing ?? Promise.resolve(undefined),
-    b?.faces && !fx && mediaUrl.startsWith("https://") ? sourceFaces(mediaUrl, start, end) : Promise.resolve(undefined),
+    b?.faces && !fx && mediaUrl.startsWith("https://")
+      ? (parts
+        // a stitched clip: each part's faces, in seconds from the clip's start (the timeline maps them like a plain clip's)
+        ? Promise.all(parts.map((p) => sourceFaces(mediaUrl, p.start, p.end))).then((got) => {
+          const ok = got.filter(Boolean) as (SrcFaces & { at: number })[];
+          if (!ok.length) return undefined;
+          return { w: ok[0].w, h: ok[0].h, at: Date.now(),
+            faces: got.flatMap((g, k) => (g?.faces ?? []).map((f) => ({ ...f, t: Math.round((f.t + parts[k].start - start) * 100) / 100 }))).slice(0, 600) };
+        })
+        : sourceFaces(mediaUrl, start, end))
+      : Promise.resolve(undefined),
     variantP ?? Promise.resolve(undefined),
     coverP ?? Promise.resolve(undefined),
   ]);

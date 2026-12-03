@@ -10,6 +10,7 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { orChat } from "@/lib/openrouter";
 import { extractJson, motionCheck, type MotionCheck, type MotionProgress } from "@/lib/motion";
 import { refundReserved } from "@/lib/deduct";
+import { MAX_PARTS, clipParts, partsOverlap, type ClipPart } from "@/lib/clipper-preview";
 
 export const CLIPPER_JOB_TAB = "clipper-job";
 
@@ -93,6 +94,8 @@ export type ClipperClip = {
   visual?: { score: number; note: string };
   /** "➕ Cari lagi klip" round that found it (none = the first analysis) */
   batch?: number;
+  /** a STITCHED clip: 2–4 moments played as one clip, in this order (source seconds); start / end = their span */
+  parts?: ClipPart[];
 };
 /** Most clips one analysis can hold (the first pick + every "➕ Cari lagi klip" round). */
 export const MAX_ANALYSIS_CLIPS = 120;
@@ -236,6 +239,11 @@ ${RUBRIC}
 FIELDS PER CLIP:
 - "from" / "to": the transcript line IDs (e.g. "L118") where the clip begins and ends — "from" is the line whose first words already pull (the hook / the setup the clip needs), "to" is the line where the payoff completes (plus the laughter / reaction right after it). Copy IDs exactly from the transcript. Clips never overlap.
 - "flash": OPTIONAL line ID inside the clip (not its first lines) — the single most striking line (the punchline / shock / big number) to tease as a 2–3 s cold open BEFORE the clip starts. Only when that line is clearly stronger than the clip's own opening; otherwise omit.
+- "parts": OPTIONAL — a STITCHED clip: 2–${MAX_PARTS} moments from different places in the video played as ONE clip, in play order: [{"from": "L…", "to": "L…"}, …]. Only when stitching makes a clearly stronger clip than any single stretch — at most 1 in 4 clips:
+  • open on the payoff / punchline / most shocking line (from later in the video), then the setup that leads to it;
+  • a question or claim made early + the answer given much later (the rambling in between dropped);
+  • a list told across the video ("3 tanda…", "2 kesilapan…") — each point from where it is said.
+  Each part is a complete thought (≥ 3 s, whole sentences), parts never overlap, the parts' lengths added up stay within the length limits. A stitched clip gives "parts" INSTEAD of "from" / "to", and no "flash".
 - "title": ≤ 8 words, the catchy post title. NEVER first person (no "saya / aku / gue / I / my") — the client posting it is not the speaker: name the speaker or their role from the video title / channel ("Dr. X dedah…", "Host bongkar…", "CEO explains…") or use curiosity framing ("Fakta sebenar tentang…", "Kenapa ramai gagal…").
 - "hook": ≤ 6 words, the on-screen hook text for the first 2.5 s — the clip's promise, punchy, in the speaker's words or meaning (not a copy of the title).
 - "scores": {"hook", "flow", "value", "payoff"} and "score" — see SCORE EACH CLIP.
@@ -244,7 +252,7 @@ FIELDS PER CLIP:
 - "caption": a 1–2 sentence social caption that makes people watch.
 - "hashtags": 3–6 relevant hashtags (lowercase, with #).
 
-Return ONLY JSON: {"summary": "1–2 sentences: what this part of the video is about", "clips": [{"from": "L…", "to": "L…", "flash"?: "L…", "title": string, "hook": string, "scores": {"hook": n, "flow": n, "value": n, "payoff": n}, "score": number, "reason": string, "quote": string, "caption": string, "hashtags": [string]}]} — sorted by score, best first.`;
+Return ONLY JSON: {"summary": "1–2 sentences: what this part of the video is about", "clips": [{"from": "L…", "to": "L…", "flash"?: "L…", "parts"?: [{"from": "L…", "to": "L…"}], "title": string, "hook": string, "scores": {"hook": n, "flow": n, "value": n, "payoff": n}, "score": number, "reason": string, "quote": string, "caption": string, "hashtags": [string]}]} — sorted by score, best first.`;
 
 /** The lines the prompt shows (≤ ~4000 per part: a longer part is merged pairwise) — their IDs (L1, L2, …) are what
  *  the model answers with, so a boundary is always a real line (no invented seconds). */
@@ -286,7 +294,50 @@ export function validateClips(raw: any, lines: Line[], heat: HeatPoint[], o: Cli
   if (!inRange.length) return [];
   const txt = (v: unknown, n: number) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, n);
   const out: ClipperClip[] = [];
+  const nearestStart = (t: number) => inRange.reduce((best, l, i) => (Math.abs(l.start - t) < Math.abs(inRange[best].start - t) ? i : best), 0);
+  const nearestEnd = (t: number) => inRange.reduce((best, l, i) => (Math.abs(l.end - t) < Math.abs(inRange[best].end - t) ? i : best), 0);
   for (const c of Array.isArray(raw?.clips) ? raw.clips : []) {
+    // a STITCHED clip: its parts snapped to lines, each a complete stretch, none overlapping, the total within bounds
+    if (Array.isArray(c?.parts) && c.parts.length >= 2) {
+      const ps: { si: number; ei: number }[] = [];
+      for (const rp of c.parts.slice(0, MAX_PARTS)) {
+        const pf = lineAt(idLines, rp?.from), pt = lineAt(idLines, rp?.to);
+        const ps0 = pf ? pf.start : Number(rp?.start), pe0 = pt ? pt.end : Number(rp?.end);
+        if (!Number.isFinite(ps0) || !Number.isFinite(pe0) || pe0 <= ps0) { ps.length = 0; break; }
+        let si = nearestStart(ps0);
+        const ei = nearestEnd(pe0);
+        if (ei < si) { ps.length = 0; break; }
+        if (si > 0 && CONTINUES.test(inRange[si].text)) si--;
+        ps.push({ si, ei });
+      }
+      const len = (q: { si: number; ei: number }) => inRange[q.ei].end - inRange[q.si].start;
+      const total = () => ps.reduce((a, q) => a + len(q), 0);
+      // too long → drop lines from the end of the last part
+      while (ps.length >= 2 && total() > b.max && ps[ps.length - 1].ei > ps[ps.length - 1].si) ps[ps.length - 1].ei--;
+      const overlapping = ps.some((q, i) => ps.some((r, j) => j > i && Math.min(inRange[q.ei].end, inRange[r.ei].end) - Math.max(inRange[q.si].start, inRange[r.si].start) > 0.3));
+      const title = txt(c?.title, 90);
+      if (ps.length >= 2 && title && !overlapping && ps.every((q) => len(q) >= 2.5) && total() >= Math.max(8, b.min * 0.6) && total() <= b.max + 8) {
+        const parts = ps.map((q) => ({ start: Math.round(inRange[q.si].start * 100) / 100, end: Math.round(inRange[q.ei].end * 100) / 100 }));
+        const s = Math.min(...parts.map((x) => x.start)), e = Math.max(...parts.map((x) => x.end));
+        const tags = (Array.isArray(c?.hashtags) ? c.hashtags : String(c?.hashtags ?? "").split(/[\s,]+/))
+          .map((h: unknown) => String(h ?? "").trim().toLowerCase().replace(/^#?/, "#").replace(/[^#\p{L}\p{N}_]/gu, ""))
+          .filter((h: string) => h.length > 1).slice(0, 6);
+        const spks = [...new Set(ps.flatMap((q) => inRange.slice(q.si, q.ei + 1).map((l) => l.spk)).filter((x): x is string => !!x))];
+        const sc = scoresOf(c?.scores);
+        const interest = heat.length ? parts.reduce((a, x) => a + interestOf(heat, x.start, x.end) * (x.end - x.start), 0) / Math.max(1, total()) : null;
+        out.push({
+          start: s, end: e, parts, title,
+          hook: txt(c?.hook, 60) || title.split(" ").slice(0, 6).join(" "),
+          score: Math.max(1, Math.min(100, Math.round(Number(c?.score) || 60))),
+          reason: txt(c?.reason, 220), caption: txt(c?.caption, 400), hashtags: tags, quote: txt(c?.quote, 240),
+          text: ps.map((q) => inRange.slice(q.si, q.ei + 1).map((l) => l.text).join(" ")).join(" … ").slice(0, 2400),
+          ...(interest !== null ? { interest: Math.round(interest * 100) / 100 } : {}),
+          ...(sc ? { scores: sc } : {}),
+          ...(spks.length ? { speakers: spks } : {}),
+        });
+      }
+      continue;
+    }
     const fl = lineAt(idLines, c?.from), tl = lineAt(idLines, c?.to);
     const s0 = fl ? fl.start : Number(c?.start), e0 = tl ? tl.end : Number(c?.end);
     if (!Number.isFinite(s0) || !Number.isFinite(e0) || e0 <= s0) continue;
@@ -324,10 +375,10 @@ export function validateClips(raw: any, lines: Line[], heat: HeatPoint[], o: Cli
       ...(spks.length ? { speakers: spks } : {}),
     });
   }
-  // best first; a clip overlapping a better one is dropped
+  // best first; a clip overlapping a better one is dropped (part by part for stitched clips)
   out.sort((a, z) => z.score - a.score);
   const kept: ClipperClip[] = [];
-  for (const c of out) if (!kept.some((k) => c.start < k.end - 0.5 && c.end > k.start + 0.5)) kept.push(c);
+  for (const c of out) if (!kept.some((k) => partsOverlap(c, k) > 0.5)) kept.push(c);
   return keepAll ? kept : kept.slice(0, o.count === "auto" ? 25 : o.count + 2);
 }
 
@@ -371,8 +422,8 @@ function partsOf(ls: Line[], partSec = 1500, overlap = 60): { a: number; b: numb
 }
 
 /** A new clip that reuses a moment already taken (any real overlap — a shared half-second at a boundary is fine). */
-export function overlapsTaken(c: { start: number; end: number }, taken: { start: number; end: number }[]): boolean {
-  return taken.some((t) => Math.min(c.end, t.end) - Math.max(c.start, t.start) > 0.5);
+export function overlapsTaken(c: { start: number; end: number; parts?: ClipPart[] }, taken: { start: number; end: number; parts?: ClipPart[] }[]): boolean {
+  return taken.some((t) => partsOverlap(c, t) > 0.5);
 }
 
 // words that say nothing about a title's topic (Malay / Indonesian / English)
@@ -389,7 +440,7 @@ export function similarTitle(a: string, b: string): boolean {
   return both / (x.size + y.size - both) >= 0.6;
 }
 /** A clip that is new: not on a taken moment, and not the same story under a near-identical title. */
-export function isFreshClip(c: { start: number; end: number; title?: string }, taken: { start: number; end: number; title?: string }[]): boolean {
+export function isFreshClip(c: { start: number; end: number; title?: string; parts?: ClipPart[] }, taken: { start: number; end: number; title?: string; parts?: ClipPart[] }[]): boolean {
   return !overlapsTaken(c, taken) && !taken.some((t) => t.title && c.title && similarTitle(t.title, c.title));
 }
 
@@ -400,7 +451,7 @@ export async function directClips(opts: {
   options: ClipperOptions;
   deadline?: number;
   /** "➕ Cari lagi klip": the clips already found — new ones are other moments and other topics */
-  exclude?: { start: number; end: number; title?: string }[];
+  exclude?: { start: number; end: number; title?: string; parts?: ClipPart[] }[];
 }): Promise<{ summary: string; clips: ClipperClip[]; director: string | null; fallback: boolean }> {
   const { meta, heatmap, lines, options: o } = opts;
   const taken = (opts.exclude ?? []).filter((t) => Number.isFinite(t.start) && Number.isFinite(t.end) && t.end > t.start);
@@ -424,8 +475,8 @@ export async function directClips(opts: {
   const lineIdAt = (t: number, key: "start" | "end") => shown.reduce((best, l, i) => (Math.abs(l[key] - t) < Math.abs(shown[best][key] - t) ? i : best), 0) + 1;
   const takenNote = (a: number, b: number) => {
     if (!taken.length) return "";
-    const here = taken.filter((t) => t.end > a - 60 && t.start < b + 60)
-      .map((t) => `L${lineIdAt(t.start, "start")}–L${lineIdAt(t.end, "end")}${t.title ? ` "${t.title}"` : ""}`);
+    const here = taken.flatMap((t) => clipParts(t).filter((p) => p.end > a - 60 && p.start < b + 60)
+      .map((p) => `L${lineIdAt(p.start, "start")}–L${lineIdAt(p.end, "end")}${t.title ? ` "${t.title}"` : ""}`));
     const titles = taken.map((t) => t.title).filter(Boolean).slice(0, 60);
     return `\nALREADY CLIPPED — the client has these clips. Find OTHER moments: never reuse, overlap or lead into these lines (not the setup just before one, not its continuation just after), and never the same story / pitch again when the speaker repeats it at another time — new topics and angles only, not covered by the titles below.${here.length ? `\nTaken in this part: ${here.join("; ")}` : ""}${titles.length ? `\nTitles already used: ${titles.map((x) => `"${x}"`).join(", ")}` : ""}`;
   };
@@ -467,7 +518,7 @@ JSON only.`;
   // the pool: every part's candidates, a clip overlapping a better one dropped, the strongest ~30 go to the judges
   const pool: ClipperClip[] = [];
   for (const c of results.flat().sort((a, z) => z.score - a.score)) {
-    if (!pool.some((k) => c.start < k.end - 0.5 && c.end > k.start + 0.5)) pool.push(c);
+    if (!pool.some((k) => partsOverlap(c, k) > 0.5)) pool.push(c);
   }
   const short = pool.slice(0, Math.min(60, Math.max(cnt.max + 6, Math.ceil(cnt.max * 1.8))));
   if (!short.length) {
@@ -502,6 +553,16 @@ async function judgeClips(clips: ClipperClip[], shown: Line[], lines: Line[], he
   const b = BOUNDS[o.duration];
   const idx = (t: number, key: "start" | "end") => shown.reduce((best, l, i) => (Math.abs(l[key] - t) < Math.abs(shown[best][key] - t) ? i : best), 0);
   const blockOf = (c: ClipperClip, k: number) => {
+    if (c.parts && c.parts.length >= 2) {
+      // a stitched clip: its parts as they play, each with its lines
+      const segs = c.parts.map((p, n) => {
+        const si = idx(p.start, "start"), ei = idx(p.end, "end");
+        const rows: string[] = [];
+        for (let i = si; i <= ei; i++) rows.push(`* L${i + 1} ${shown[i].spk ? `${shown[i].spk}: ` : ""}${shown[i].text}`);
+        return `  PART ${n + 1} (L${si + 1}–L${ei + 1}):\n${rows.join("\n")}`;
+      });
+      return `C${k} — STITCHED (${c.parts.length} moments, played in this order) — "${c.title}" — hook "${c.hook}" (${Math.round(c.parts.reduce((a, p) => a + p.end - p.start, 0))} s)\n${segs.join("\n")}`;
+    }
     const si = idx(c.start, "start"), ei = idx(c.end, "end");
     const from = Math.max(0, si - 3), to = Math.min(shown.length - 1, ei + 2);
     const rows: string[] = [];
@@ -521,6 +582,7 @@ For each candidate also decide:
 - "ok": it opens on a line that already pulls (no "jadi / tapi / so…" mid-thought start), the setup it needs is inside, and it ends on the payoff (a complete sentence — plus the laughter / reaction right after it when there is one).
 - "fix": give new "from" / "to" line IDs. A missing setup → move FROM earlier; an ending cut mid-thought or before the reaction → move TO later. Keep the clip between ${b.min} and ${b.max} s.
 - "reject": no payoff, doesn't stand alone, filler, intro / outro / sponsor read — only when a fix can't save it.
+A STITCHED candidate plays its parts in the order shown, as one clip (the jump between them is fine): judge it as a whole — does it open strong, does each part follow from the one before, does it land the payoff? Only "ok" or "reject" for a stitched candidate (never "fix").
 Return ONLY JSON: {"clips": [{"c": "C…", "verdict": "ok" | "fix" | "reject", "from"?: "L…", "to"?: "L…", "scores": {"hook": n, "flow": n, "value": n, "payoff": n}, "score": number, "why": "≤ 12 words"}]} — one entry per candidate.`;
   const order = clips.map((_, k) => k);
   const ask = (ord: number[]) => orChat({
@@ -551,7 +613,7 @@ Return ONLY JSON: {"clips": [{"c": "C…", "verdict": "ok" | "fix" | "reject", "
     if (!vs.length) { out.push(c); continue; }
     if (vs.every((v) => v.verdict === "reject")) continue;
     let base = c;
-    const fx = vs.find((v) => v.verdict === "fix" && v.from && v.to);
+    const fx = c.parts ? undefined : vs.find((v) => v.verdict === "fix" && v.from && v.to);
     if (fx) {
       const fl = lineAt(shown, fx.from), tl = lineAt(shown, fx.to);
       const fixed = fl && tl ? validateClips({ clips: [{ ...c, start: fl.start, end: tl.end, flash: c.flash, hashtags: c.hashtags }] }, lines, heat, o, dur, undefined, true)[0] : null;
@@ -570,7 +632,7 @@ Return ONLY JSON: {"clips": [{"c": "C…", "verdict": "ok" | "fix" | "reject", "
   if (!out.length) return clips;
   out.sort((a, z) => z.score - a.score);
   const kept: ClipperClip[] = [];
-  for (const c of out) if (!kept.some((k) => c.start < k.end - 0.5 && c.end > k.start + 0.5)) kept.push(c);
+  for (const c of out) if (!kept.some((k) => partsOverlap(c, k) > 0.5)) kept.push(c);
   return kept;
 }
 

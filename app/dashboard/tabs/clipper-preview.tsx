@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, Loader2, Pause, Play, RotateCcw, Upload, Volume2, VolumeX } from "lucide-react";
 import {
-  captionFixMap, clipFlash, clipKey, clipSeed, coverOnTimeline, coverSig, faceTrack, fixedText, hookTo, overlaySig, polishOnTimeline, previewFaces, previewProps, previewTimeline,
+  captionFixMap, clipFlash, clipKey, clipSeed, coverOnTimeline, isStitched, stitchedTimeline, type ClipPart, coverSig, faceTrack, fixedText, hookTo, overlaySig, polishOnTimeline, previewFaces, previewProps, previewTimeline,
   type CoverShot, type OverlayStyle, type OwnClip, type PWord, type PolishHeadline, type PolishKeyword, type PolishShot, type PolishZoom, type SrcFaces, type VisualMode,
 } from "@/lib/clipper-preview";
 import { uploadOwn } from "@/lib/upload-own";
@@ -24,7 +24,11 @@ export type BrollFix = { key: string; items: Record<number, OverlayItem>; v?: st
 /** The client's overlay items for this clip under the current overlay choice, else null. */
 export const brollFixFor = (bf: BrollFix | null | undefined, key: string, sig: string) =>
   (bf && bf.key === key && (bf.v ?? "") === sig ? bf.items : null);
-type PClip = { start: number; end: number; title: string; hook: string; flash?: { start: number; end: number } | null; capFix?: CapFix | null; brollFix?: BrollFix | null };
+type PClip = { start: number; end: number; title: string; hook: string; flash?: { start: number; end: number } | null; capFix?: CapFix | null; brollFix?: BrollFix | null;
+  /** a stitched clip's moments, in play order */
+  parts?: ClipPart[] };
+/** the clip's moments for a preview request (a stitched clip only) */
+const partsOf = (c: PClip) => (isStitched(c) ? { parts: c.parts } : {});
 export type PreviewSettings = {
   frame: "face" | "fit" | "center" | "split"; captions: boolean; captionLook?: string; captionPos: "low" | "mid";
   hookOn: boolean; jumpcut: boolean; coldOpen: boolean; polish: boolean; wmText: string; wmImage: string;
@@ -90,7 +94,7 @@ export default function ClipPreview({ jobId, mediaUrl, clips, auto, autoPicked, 
       try {
         const r = await fetch("/api/clipper/preview", {
           method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ job_id: jobId, start: clip.start, end: clip.end, title: clip.title, polish: false, overlay, visual }),
+          body: JSON.stringify({ job_id: jobId, start: clip.start, end: clip.end, ...partsOf(clip), title: clip.title, polish: false, overlay, visual }),
         });
         const d = await r.json();
         if (off) return;
@@ -121,7 +125,7 @@ export default function ClipPreview({ jobId, mediaUrl, clips, auto, autoPicked, 
       try {
         const r = await fetch("/api/clipper/preview", {
           method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ job_id: jobId, start: clip.start, end: clip.end, title: clip.title, polish: wantPolish, faces: wantFaces, overlay, visual, cover: wantCover }),
+          body: JSON.stringify({ job_id: jobId, start: clip.start, end: clip.end, ...partsOf(clip), title: clip.title, polish: wantPolish, faces: wantFaces, overlay, visual, cover: wantCover }),
         });
         const d = await r.json();
         if (r.ok && d?.ok) {
@@ -149,13 +153,16 @@ export default function ClipPreview({ jobId, mediaUrl, clips, auto, autoPicked, 
   }, [data, key, settings.polish, settings.captions]);
 
   // what the preview page draws — rebuilt only when a value it uses changes (the parent re-creates the objects)
-  const sig = clip ? JSON.stringify([clip.start, clip.end, clip.hook, clip.flash?.start ?? null, clip.flash?.end ?? null, clip.capFix ?? null, clip.brollFix ?? null, settings]) : "";
+  const sig = clip ? JSON.stringify([clip.start, clip.end, clip.hook, clip.flash?.start ?? null, clip.flash?.end ?? null, clip.capFix ?? null, clip.brollFix ?? null, clip.parts ?? null, settings]) : "";
   const cfg = useMemo(() => {
     if (!clip || !mediaUrl || !data || data.key !== key) return null;
-    const fl = clipFlash(clip, settings.coldOpen);
-    const tl = previewTimeline(data.words, clip.end - clip.start, {
-      flash: fl ? { start: fl.start - clip.start, end: fl.end - clip.start } : null, jumpcut: settings.jumpcut, aligned: data.aligned,
-    });
+    const fl = isStitched(clip) ? null : clipFlash(clip, settings.coldOpen);
+    // a stitched clip plays its moments one after another (a jump cut at each join); a plain clip its one range
+    const tl = isStitched(clip)
+      ? stitchedTimeline(data.words, clip.parts!, clip.start, { jumpcut: settings.jumpcut, aligned: data.aligned })
+      : previewTimeline(data.words, clip.end - clip.start, {
+        flash: fl ? { start: fl.start - clip.start, end: fl.end - clip.start } : null, jumpcut: settings.jumpcut, aligned: data.aligned,
+      });
     // the client's caption corrections (same words they were made on): each word keeps its timing, "" drops it
     const cf = clip.capFix && clip.capFix.key === clipKey(clip.start, clip.end) && clip.capFix.words.length === data.words.length ? clip.capFix.fix : null;
     if (cf) tl.words = tl.words.map((w) => (w.si in cf ? { ...w, w: cf[w.si] } : w)).filter((w) => w.w.trim());
@@ -313,7 +320,7 @@ export function ClipCaptionEditor({ jobId, clip, onChange, onClose, theme }: {
       try {
         const r = await fetch("/api/clipper/preview", {
           method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ job_id: jobId, start: clip.start, end: clip.end, polish: false, faces: false }),
+          body: JSON.stringify({ job_id: jobId, start: clip.start, end: clip.end, ...partsOf(clip), polish: false, faces: false }),
         });
         const d = await r.json();
         if (off) return;
@@ -437,7 +444,7 @@ export function ClipBrollEditor({ jobId, clip, onChange, onClose, theme, overlay
         try {
           const r = await fetch("/api/clipper/preview", {
             method: "POST", headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ job_id: jobId, start: clip.start, end: clip.end, title: clip.title, polish: true, faces: false, overlay }),
+            body: JSON.stringify({ job_id: jobId, start: clip.start, end: clip.end, ...partsOf(clip), title: clip.title, polish: true, faces: false, overlay }),
           });
           const d = await r.json();
           if (off) return;
