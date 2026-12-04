@@ -2965,10 +2965,10 @@ def run_job(payload: dict) -> dict:
             pass
 
 
-# CLIPPER analyses run here, not in run_job (2026-12-04): a client may now start 30 at once (was 3), and the CLIPPER
+# CLIPPER analyses run here, not in run_job (2026-12-04): a client may now start 10 at once (was 3), and the CLIPPER
 # workspace runs ≤ 10 GPUs at once — 2 per analysis — so a full batch waits in Modal's GPU queue. Same body as run_job
 # (.local), with a 60-min ceiling instead of 40 and its own cap, so renders keep theirs (RENDER_STALE_MS = 50 min).
-# 45 = one client's 30 + room for others, inside the 250-container workspace limit next to run_job 50 + chunks 130.
+# 45 = several clients' 10 each, inside the 250-container workspace limit next to run_job 50 + chunks 130.
 MAX_ANALYSES = 45
 
 

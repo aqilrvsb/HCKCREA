@@ -42,14 +42,15 @@ export async function clipperFees(): Promise<{ analysis: number; more: number; b
 }
 
 /** How many analyses one client may have running at once — app_settings.clipper_limits.max_pending_analyses
- *  (default 30; was a fixed 3 until 2026-12-04, when a client pasting many links at once hit it). Past it the analyse
+ *  (default 10 — the owner's pick: stay on the 10-GPU Starter limit; a fixed 3 until 2026-12-04, when a client pasting
+ *  many links at once hit it). Past it the analyse
  *  route asks them to wait. The CLIPPER workspace runs ≤ 10 GPUs at once (2 per analysis), so a full batch queues
  *  on Modal — the job / engine timeouts in modal_motion.py and ANALYSE_STALE_MS leave room for that. */
 export async function clipperLimits(): Promise<{ maxAnalyses: number }> {
   const { getSetting } = await import("@/lib/settings");
   const v = await getSetting<{ max_pending_analyses?: unknown }>("clipper_limits").catch(() => null);
   const n = Number(v?.max_pending_analyses);
-  return { maxAnalyses: Number.isFinite(n) && n >= 1 ? Math.min(50, Math.round(n)) : 30 };
+  return { maxAnalyses: Number.isFinite(n) && n >= 1 ? Math.min(50, Math.round(n)) : 10 };
 }
 
 /** The analysis fee for a source of `durationSec`: one `analysis` per started block (≥ 1); the first minute past a
