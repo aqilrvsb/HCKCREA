@@ -10,7 +10,7 @@ import { CLIPPER_JOB_TAB, cleanLiveMinutes, cleanOptions, cleanSource, clipperAn
 // Modal job reads the video (title, transcript, "most replayed"), the director picks the clips. A TikTok LIVE on now
 // ("tiktoklive") is recorded first for live.minutes (or until it ends / the client stops it), then analysed the same
 // way. The fee (clipper_pricing.analysis, RM1 per started hour of source) is held at the start for the first hour,
-// the rest by the job once it knows the length, and all of it is given back when the analysis fails; ≤ 15 at a time
+// the rest by the job once it knows the length, and all of it is given back when the analysis fails; ≤ 30 at a time
 // per client (clipperLimits).
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
