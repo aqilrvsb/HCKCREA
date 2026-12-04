@@ -41,13 +41,25 @@ export async function clipperFees(): Promise<{ analysis: number; more: number; b
   return { analysis: fee(v?.analysis, 1), more: fee(v?.more, 1), blockMin: Number.isFinite(block) && block >= 1 ? Math.round(block) : 60 };
 }
 
+/** How many analyses one client may have running at once — app_settings.clipper_limits.max_pending_analyses
+ *  (default 15; was a fixed 3 until 2026-12-04, when a client pasting many links at once hit it). Past it the analyse
+ *  route asks them to wait. The CLIPPER workspace runs ≤ 10 GPUs at once (2 per analysis), so a full batch queues
+ *  on Modal — the job / engine timeouts in modal_motion.py and ANALYSE_STALE_MS leave room for that. */
+export async function clipperLimits(): Promise<{ maxAnalyses: number }> {
+  const { getSetting } = await import("@/lib/settings");
+  const v = await getSetting<{ max_pending_analyses?: unknown }>("clipper_limits").catch(() => null);
+  const n = Number(v?.max_pending_analyses);
+  return { maxAnalyses: Number.isFinite(n) && n >= 1 ? Math.min(50, Math.round(n)) : 15 };
+}
+
 /** The analysis fee for a source of `durationSec`: one `analysis` per started block (≥ 1); the first minute past a
  *  block is free, so a 1:00:40 video still counts as one hour. */
 export function clipperAnalysisFee(fees: { analysis: number; blockMin: number }, durationSec: number): { blocks: number; total: number } {
   const blocks = Math.max(1, Math.ceil(Math.max(0, (Number(durationSec) || 0) - 60) / (fees.blockMin * 60)));
   return { blocks, total: Math.round(fees.analysis * blocks * 100) / 100 };
 }
-const ANALYSE_STALE_MS = 50 * 60_000;
+// > run_job's 60-min timeout (modal_motion.py): a full batch of analyses may wait in Modal's GPU queue
+const ANALYSE_STALE_MS = 75 * 60_000;
 
 /** "tiktok" = a LIVE replay (its HLS playlist); "tiktoklive" = a LIVE on now (recorded first, then analysed). */
 export type ClipSourceType = "youtube" | "gdrive" | "upload" | "tiktok" | "tiktoklive";

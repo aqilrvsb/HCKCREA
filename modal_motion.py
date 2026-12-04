@@ -2965,6 +2965,17 @@ def run_job(payload: dict) -> dict:
             pass
 
 
+# CLIPPER analyses run here, not in run_job (2026-12-04): a client may now start 15 at once (was 3), and the CLIPPER
+# workspace runs ≤ 10 GPUs at once — 2 per analysis — so a full batch waits in Modal's GPU queue. Same body as run_job
+# (.local), with a 60-min ceiling instead of 40 and its own cap, so renders keep theirs (RENDER_STALE_MS = 50 min).
+MAX_ANALYSES = 30
+
+
+@app.function(image=hf_render_image, cpu=(1.0, 8.0), memory=(4096, 16384), timeout=3600, secrets=SECRETS,
+              volumes={JOBS_ROOT: JOBS}, scaledown_window=IDLE_JOB, max_containers=MAX_ANALYSES)
+def analyze_job(payload: dict) -> dict:
+    return run_job.local(payload)
+
 
 # ── CLIPPER: long video → viral clips ─────────────────────────────────────────
 # "clip-analyze": read a YouTube / Google Drive / uploaded video (title, transcript, "most replayed" heatmap),
@@ -3778,7 +3789,7 @@ def clip_audio(rel: str | None, data: bytes | None, language: str | None, hint: 
     return res
 
 
-def _engine_get(call, what: str, timeout: int = 1700) -> dict | None:
+def _engine_get(call, what: str, timeout: int = 2700) -> dict | None:  # an analysis batch may queue for the GPUs
     try:
         res = call.get(timeout=timeout)
         print(f"audio engine ({what}): {len(res.get('words') or [])} words, {len(res.get('speakers') or [])} speakers, "
@@ -4435,7 +4446,7 @@ def clip_live(payload: dict) -> dict:
         # the usual analysis on the recording; its progress shows as this job's (after the recording's share)
         job = {**payload, "flow": "clip-analyze", "source": {"type": "upload", "url": media_url, "name": name[:120]},
                **({"live_heat": live_heat} if live_heat else {})}
-        call = run_job.spawn(job)
+        call = analyze_job.spawn(job)
         cid = call.object_id
         while True:
             try:
@@ -5274,7 +5285,8 @@ def api():
         job = {k: v for k, v in payload.items() if k != "secret"}
         # CLIPPER, a TikTok LIVE on now: recorded first (clip_live), then the usual analysis
         live = payload.get("flow") == "clip-analyze" and (payload.get("source") or {}).get("type") == "tiktoklive"
-        call = await (clip_live if live else run_job).spawn.aio(job)
+        fn = clip_live if live else analyze_job if payload.get("flow") == "clip-analyze" else run_job
+        call = await fn.spawn.aio(job)
         return {"ok": True, "call_id": call.object_id}
 
     @web.post("/merge")
