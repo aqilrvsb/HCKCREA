@@ -3883,6 +3883,25 @@ def _visual_check(clips: list, src: str, p: dict, d: Path, uid: str, hid: str) -
     return clips
 
 
+def _clip_fee(p: dict, dur: float) -> None:
+    """The analysis fee is per started hour of source (2026-12-04): once the length is known — before any GPU work —
+    PeningLab holds the rest of it (/api/clipper/plan, phase "fee"). Only an explicit refusal (the balance can't
+    cover it) stops the job; a network error or an older PeningLab lets it go on with the first hour's fee."""
+    import requests
+    if not (p.get("plan_url") and p.get("plan_token") and dur and dur > 0):
+        return
+    try:
+        r = requests.post(p["plan_url"], json={"history_id": p.get("history_id"), "token": p["plan_token"], "phase": "fee",
+                                               "duration": round(float(dur), 1)}, timeout=60)
+        j = r.json()
+    except Exception as e:  # noqa: BLE001
+        print("fee check skipped:", str(e)[:200], flush=True)
+        return
+    if j.get("fee_refused"):
+        raise RuntimeError(str(j.get("error") or "Kredit tidak mencukupi — sila top up dan cuba lagi.")[:300])
+    print(f"fee: {j.get('blocks')} block(s), RM{j.get('fee')}" if j.get("ok") else f"fee check: {str(j)[:200]}", flush=True)
+
+
 def _clip_analyze(p: dict, d: Path) -> dict:
     import shutil
     import requests
@@ -3899,6 +3918,8 @@ def _clip_analyze(p: dict, d: Path) -> dict:
         if m.get("live"):
             raise RuntimeError("Siaran langsung belum tamat — cuba bila live sudah habis.")
         meta.update(title=m.get("title"), channel=m.get("channel"), duration=float(m.get("duration") or 0), thumb=m.get("thumb"), video_id=m.get("video_id"))
+        if 0 < meta["duration"] <= CLIP_MAX_SOURCE_SEC:
+            _clip_fee(p, meta["duration"])  # before the mirror / audio download
         heat = yi.get("heat") or []
         # our own copy of the video for the clip renders, made in the background (renders check it exists first)
         if 0 < meta["duration"] <= CLIP_MAX_SOURCE_SEC:
@@ -3926,6 +3947,8 @@ def _clip_analyze(p: dict, d: Path) -> dict:
             info = _probe(local)
             if not info.get("w"):
                 raise RuntimeError("Fail Google Drive itu bukan video." if kind == "gdrive" else "Replay LIVE itu tiada video.")
+            if 0 < float(info.get("duration") or 0) <= CLIP_MAX_SOURCE_SEC:
+                _clip_fee(p, float(info["duration"]))  # before the B2 copy and the audio engine
             # the clip renders read their segments from a B2 copy: uploaded in the background meanwhile
             media_url = _b2_public_url(f"users/{uid}/clipper/{hid}-source.mp4")
             upbox: dict = {}
@@ -3942,6 +3965,8 @@ def _clip_analyze(p: dict, d: Path) -> dict:
         elif kind == "upload":
             media_url, src_for_audio = url, url
             info = _probe_url(url)
+            if 0 < float(info.get("duration") or 0) <= CLIP_MAX_SOURCE_SEC:
+                _clip_fee(p, float(info["duration"]))  # before the audio engine
         else:
             raise RuntimeError("Sumber video tidak dikenali.")
         meta.update(title=str(src.get("name") or "Video"), channel=None, duration=float(info.get("duration") or 0), thumb=None, video_id=None)

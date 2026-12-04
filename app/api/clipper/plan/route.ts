@@ -2,12 +2,14 @@ import { NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { tokenMatches } from "@/lib/motion";
 import { withDeadline } from "@/lib/openrouter";
-import { CLIPPER_JOB_TAB, cleanOptions, directClips, type HeatPoint, type Line } from "@/lib/clipper";
+import { CLIPPER_JOB_TAB, cleanOptions, clipperAnalysisFee, clipperFees, directClips, type HeatPoint, type Line } from "@/lib/clipper";
+import { refundReserved, reserveCredit } from "@/lib/deduct";
 import { alertAiDown } from "@/lib/ai-down-alert";
 
 // POST /api/clipper/plan — called BY the Modal analysis job once it has the transcript + heatmap. Auth = the
 // row's plan_token (only Modal has it). The master director (model_motion — Sonnet 5.5) picks the clips here,
-// so the admin's model / provider settings apply.
+// so the admin's model / provider settings apply. { phase: "fee", duration } (earlier in the same job, before the
+// GPU work): the length-based part of the analysis fee — see chargeByLength.
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
@@ -20,11 +22,12 @@ export async function POST(req: Request) {
   const token = String(b?.token || "");
   if (!id || !token) return NextResponse.json({ ok: false, error: "history_id + token required" }, { status: 400 });
   const admin = createAdminClient();
-  const { data: row } = await admin.from("history").select("id, tab, status, metadata").eq("id", id).maybeSingle();
+  const { data: row } = await admin.from("history").select("id, tab, status, user_id, metadata").eq("id", id).maybeSingle();
   if (!row || row.tab !== CLIPPER_JOB_TAB || !tokenMatches(token, row.metadata?.plan_token)) {
     return NextResponse.json({ ok: false, error: "forbidden" }, { status: 403 });
   }
   if (row.status !== "pending") return NextResponse.json({ ok: false, error: "row not pending" }, { status: 409 });
+  if (b?.phase === "fee") return chargeByLength(row, Number(b?.duration) || 0);
 
   const num = (v: unknown) => Math.round((Number(v) || 0) * 100) / 100;
   const lines: Line[] = (Array.isArray(b?.segments) ? b.segments : []).slice(0, 20000)
@@ -56,4 +59,38 @@ export async function POST(req: Request) {
     await alertAiDown(`Clipper (analisa ${id.slice(0, 8)})`, e?.message || "director failed");
     return NextResponse.json({ ok: false, error: e?.message || "director failed" }, { status: 502 });
   }
+}
+
+const hhmm = (sec: number) => {
+  const m = Math.max(1, Math.round(sec / 60));
+  return m >= 60 ? `${Math.floor(m / 60)} jam${m % 60 ? ` ${m % 60} minit` : ""}` : `${m} minit`;
+};
+
+/** phase "fee" — the Modal job knows the source's length (before any GPU work): the analysis fee is one block per
+ *  started hour (clipperAnalysisFee), and the analyse route held one block. Hold the rest now — atomically, refused
+ *  when the balance can't cover it (the job then stops, and settle gives the first block back) — and add it to
+ *  metadata.reserved, so a failed / empty analysis refunds all of it. Idempotent: a second call changes nothing. */
+async function chargeByLength(row: { id: string; user_id: string; metadata: any }, durationSec: number) {
+  const meta = row.metadata || {};
+  const held = Number(meta.reserved) || 0;
+  if (meta.fee_blocks) return NextResponse.json({ ok: true, fee: held, blocks: meta.fee_blocks, again: true });
+  const { blocks, total } = clipperAnalysisFee(await clipperFees(), durationSec);
+  const extra = Math.round((total - held) * 100) / 100;
+  if (extra > 0 && !(await reserveCredit(row.user_id, "clipper", extra, row.id))) {
+    return NextResponse.json({
+      ok: false, fee_refused: true,
+      error: `Kredit tidak mencukupi untuk menganalisa video sepanjang ${hhmm(durationSec)} — sila top up dan cuba lagi.`,
+    }, { status: 402 });
+  }
+  if (extra < 0) await refundReserved(row.user_id, "clipper", -extra, row.id); // held more than this length costs
+  const reserved = Math.round((held + extra) * 100) / 100;
+  const { data: saved, error } = await createAdminClient().from("history")
+    .update({ cost: reserved, metadata: { ...meta, reserved, fee_blocks: blocks, source_sec: Math.round(durationSec) } })
+    .eq("id", row.id).eq("status", "pending").select("id");
+  if (error || !saved?.length) {
+    // not recorded (or the row just settled): give the extra back so nothing is held that settle won't refund
+    if (extra > 0) await refundReserved(row.user_id, "clipper", extra, row.id);
+    return NextResponse.json({ ok: true, fee: held, blocks: 1, unsaved: true });
+  }
+  return NextResponse.json({ ok: true, fee: reserved, blocks });
 }

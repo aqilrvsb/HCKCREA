@@ -26,16 +26,26 @@ export async function clipperYoutubeAuth(): Promise<{ cookies?: string; proxy?: 
 
 export const CLIPPER_TAB = "clipper";
 
-/** The flat CLIPPER fees (RM): one video analysis, one "➕ Cari lagi klip" round — app_settings.clipper_pricing
- *  ({ analysis, more }); the owner set RM1 each (2026-10-26). Both are refunded when the work fails / finds nothing. */
-export async function clipperFees(): Promise<{ analysis: number; more: number }> {
+/** The CLIPPER fees (RM) — app_settings.clipper_pricing { analysis, more, analysis_block_min }: `analysis` per started
+ *  block of `analysis_block_min` minutes of source (owner: RM1 flat on 2026-10-26; per hour since 2026-12-04, when
+ *  2–4 h LIVE replays cost ~RM0.75 of GPU per hour each), `more` per "➕ Cari lagi klip" round. Both are refunded when
+ *  the work fails / finds nothing. A block of 240 (the 4-hour cap) = the old flat fee. */
+export async function clipperFees(): Promise<{ analysis: number; more: number; blockMin: number }> {
   const { getSetting } = await import("@/lib/settings");
-  const v = await getSetting<{ analysis?: unknown; more?: unknown }>("clipper_pricing").catch(() => null);
+  const v = await getSetting<{ analysis?: unknown; more?: unknown; analysis_block_min?: unknown }>("clipper_pricing").catch(() => null);
   const fee = (x: unknown, d: number) => {
     const n = Number(x);
     return Number.isFinite(n) && n >= 0 ? Math.round(n * 100) / 100 : d;
   };
-  return { analysis: fee(v?.analysis, 1), more: fee(v?.more, 1) };
+  const block = Number(v?.analysis_block_min);
+  return { analysis: fee(v?.analysis, 1), more: fee(v?.more, 1), blockMin: Number.isFinite(block) && block >= 1 ? Math.round(block) : 60 };
+}
+
+/** The analysis fee for a source of `durationSec`: one `analysis` per started block (≥ 1); the first minute past a
+ *  block is free, so a 1:00:40 video still counts as one hour. */
+export function clipperAnalysisFee(fees: { analysis: number; blockMin: number }, durationSec: number): { blocks: number; total: number } {
+  const blocks = Math.max(1, Math.ceil(Math.max(0, (Number(durationSec) || 0) - 60) / (fees.blockMin * 60)));
+  return { blocks, total: Math.round(fees.analysis * blocks * 100) / 100 };
 }
 const ANALYSE_STALE_MS = 50 * 60_000;
 

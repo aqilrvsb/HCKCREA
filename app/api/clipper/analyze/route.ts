@@ -3,14 +3,15 @@ import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { isTabAllowedForUser } from "@/lib/partner-tab-gate";
 import { motionStart, newPlanToken, siteUrl } from "@/lib/motion";
-import { refundReserved, reserveCredit } from "@/lib/deduct";
-import { CLIPPER_JOB_TAB, cleanLiveMinutes, cleanOptions, cleanSource, clipperFees, clipperYoutubeAuth } from "@/lib/clipper";
+import { hasEnoughCredits, refundReserved, reserveCredit } from "@/lib/deduct";
+import { CLIPPER_JOB_TAB, cleanLiveMinutes, cleanOptions, cleanSource, clipperAnalysisFee, clipperFees, clipperYoutubeAuth } from "@/lib/clipper";
 
 // POST /api/clipper/analyze { source: {type, url, name?}, options, live?: {minutes}, project_id? } — CLIPPER step 1: a
 // Modal job reads the video (title, transcript, "most replayed"), the director picks the clips. A TikTok LIVE on now
 // ("tiktoklive") is recorded first for live.minutes (or until it ends / the client stops it), then analysed the same
-// way. A flat fee (clipper_pricing.analysis, RM1) is held at the start and given back when the analysis fails;
-// ≤ 3 at a time per client.
+// way. The fee (clipper_pricing.analysis, RM1 per started hour of source) is held at the start for the first hour,
+// the rest by the job once it knows the length, and all of it is given back when the analysis fails; ≤ 3 at a time
+// per client.
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
@@ -44,7 +45,13 @@ export async function POST(req: Request) {
 
   const planToken = newPlanToken();
   const projectId = typeof b?.project_id === "string" && /^[0-9a-f-]{36}$/i.test(b.project_id) ? b.project_id : null;
-  const fee = (await clipperFees()).analysis;
+  // one block (an hour of source) is held now; the job holds the rest once it knows the length (/api/clipper/plan
+  // phase "fee"). A LIVE on now must afford the length chosen, or the recording would be wasted.
+  const fees = await clipperFees();
+  const fee = fees.analysis;
+  if (live && !(await hasEnoughCredits(user.id, clipperAnalysisFee(fees, live.max_sec).total))) {
+    return NextResponse.json({ error: "Kredit tidak mencukupi untuk rakaman sepanjang itu — pilih masa lebih pendek atau top up." }, { status: 402 });
+  }
   const { data: row, error } = await admin.from("history").insert({
     user_id: user.id,
     project_id: projectId,
