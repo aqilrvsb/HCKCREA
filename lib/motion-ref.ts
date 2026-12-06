@@ -116,9 +116,34 @@ function colorOf(v: unknown, pal: Record<string, string>, d: string): string {
   return d;
 }
 
+// every way a model names a font → its key ("instrument", "Instrument Serif", "playfair display italic", "jetbrains")
+const FONT_ALIAS: [string, FontKey][] = (() => {
+  const out: [string, FontKey][] = [];
+  for (const [k, s] of Object.entries(REF_FONTS) as [FontKey, { m: string; mi?: string }][]) {
+    out.push([k, k], [s.m, k]);
+    if (s.mi) out.push([s.mi, k]);
+  }
+  out.push(["dm serif", "dmserif"], ["jetbrains", "mono"], ["monospace", "mono"], ["patrick", "hand"], ["bebas", "bebas"], ["playfair", "playfair"]);
+  return out.sort((a, b) => b[0].length - a[0].length);
+})();
+function fontKeyOf(s: string): FontKey | null {
+  const t = ` ${s.toLowerCase().replace(/[-_]+/g, " ").replace(/\s+/g, " ").trim()} `;
+  for (const [a, k] of FONT_ALIAS) if (t.includes(` ${a} `) || t.trim() === a) return k;
+  return null;
+}
+
 function fontOf(v: any, d: RFont): RFont {
+  // a font written as a bare string ("instrument", "playfair 700 italic") — the models do this often
+  if (typeof v === "string" && v.trim()) {
+    const s = v.toLowerCase();
+    const k = fontKeyOf(s);
+    if (!k) return d;
+    const w = s.match(/\b([1-9]00)\b/);
+    v = { f: k, ...(w ? { w: Number(w[1]) } : {}), ...(/\bitalic\b/.test(s) ? { i: true } : {}), ...(/\b(upper(case)?|caps)\b/.test(s) ? { up: true } : {}) };
+  }
   if (!v || typeof v !== "object") return d;
-  const f = (typeof v.f === "string" && v.f in REF_FONTS ? v.f : d.f) as FontKey;
+  const f = (typeof v.f === "string" ? (v.f in REF_FONTS ? v.f : fontKeyOf(v.f) ?? d.f) : d.f) as FontKey;
+  if (v.i === undefined && (v.style === "italic" || (typeof v.f === "string" && /\bitalic\b/i.test(v.f)))) v = { ...v, i: true };
   const spec = REF_FONTS[f] as { w: readonly number[]; iw?: readonly number[] };
   const want = Number(v.w) || d.w || spec.w[spec.w.length - 1];
   const ws = v.i && spec.iw ? spec.iw : spec.w;

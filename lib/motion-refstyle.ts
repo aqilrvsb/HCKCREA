@@ -14,7 +14,7 @@ import { followShareLink } from "@/lib/scraper";
 import { getTikHubConfig } from "@/lib/settings";
 import { createAdminClient } from "@/lib/supabase/admin";
 
-export const REF_VERSION = 3;
+export const REF_VERSION = 4;
 
 export type RefWord = { w: string; t: number; e?: number };
 export type RefCache = {
@@ -199,7 +199,7 @@ const MEASURE = `HOW TO MEASURE (this is what makes the copy exact)
 - MEASURED TYPE (in the request, per key frame) comes from OCR + matching every word's shape against these very fonts on the real pixels: its font key / weight / italic, size (= the RefDoc "sz"), position (x, y = top-left of the ink, canvas px) and colours are FACTS — use them as they are, over your own impression. Words close together on one line in the same face = one line / run. A word it lists in a different face inside a line = its own run. Text it does not list (missed by OCR): judge it yourself as below.
 - FONTS: compare every text with image 1, the FONT SPECIMEN (each row = a font key in red, then text in that face). Decide by letterforms: serif (feet, thick/thin strokes) or sans; condensed or wide; italic; handwriting; monospace. A serif caption is "instrument"/"playfair"/"dmserif", never a sans. A heavy wide grotesk title is "archivo". Never fall back to "inter"/"montserrat" unless the letters really are those.
 - POSITIONS and SIZES: the key frames have RULERS outside the picture (red numbers = 1080×1920 canvas px: y down the left edge, x along the top). Read every element's top / left / centre and its cap height from the rulers. Font size sz = cap height ÷ 0.72 (lower-case text: x-height ÷ 0.5).
-- CAPTIONS: the subtitles of the speech (they change with every few words, same place and look throughout). Read their centre y on the ruler, their font from the specimen, their size, box colour / radius / padding, and how a key word differs (colour, italic font).
+- CAPTIONS: the subtitles of the speech (they change with every few words, same place and look throughout). Read their centre y on the ruler, their font from the specimen, their size, box colour / radius / padding, and how a key word differs (colour, italic font). A video whose frames show NO subtitles of the speech (only titles, labels and cards that summarise it) has "captions": {"on": false} — never invent captions the frames do not show; MEASURED TYPE with no line that changes every few words at one place is a strong sign of that.
 - BACKGROUNDS: flat ("solid"), radial ("grad": centre lighter than the edges), top-to-bottom ("vgrad"), or the real room ("video"). Sample both ends of a gradient.
 - COLOURS: sample exact hex from the key frames (text, boxes, backgrounds, accents).`;
 
@@ -256,7 +256,7 @@ const wordList = (words: RefWord[]) => words.map((w, i) => `${i}:${w.w}@${w.t.to
 /** Read the reference: frames + transcript → its RefDoc (on its own words), then a second look that checks it against
  *  the key frames and fixes what is off. The second look is best effort (the first RefDoc stands if it fails). */
 export async function analyzeRef(o: { words: RefWord[]; dur: number; frames: RefFrames; person: boolean; desc?: string; deadline: number }):
-  Promise<{ doc: RefDoc; model?: string; verified?: boolean } | { error: string }> {
+  Promise<{ doc: RefDoc; model?: string; verified?: boolean; vnote?: string } | { error: string }> {
   const list = wordList(o.words);
   const legend = [
     "image 1: FONT SPECIMEN",
@@ -286,7 +286,7 @@ Write the RefDoc. JSON only.`,
   const doc = cleanRefDoc(extractJson(first.content));
   if (!doc || !doc.els.length) return { error: "the vision pass returned no usable RefDoc" };
   // the second look — only when there is time left for it
-  if (o.deadline - Date.now() < 45_000 || !o.frames.keys.length) return { doc };
+  if (o.deadline - Date.now() < 45_000 || !o.frames.keys.length) return { doc, vnote: "no time" };
   const keyLegend = ["image 1: FONT SPECIMEN", ...o.frames.keys.map((x, k) => `image ${k + 2}: key frame at t = ${x.t.toFixed(2)} s (rulers in canvas px)`)].join("\n");
   const check = await orChatVision({
     modelKey: "model_motion",
@@ -310,7 +310,9 @@ Check it against every key frame and write the corrected RefDoc after ===JSON===
   const fixed = body ? cleanRefDoc(extractJson(body)) : null;
   // a fix that lost most of the elements is a truncated answer: keep the first look
   if (fixed && fixed.els.length >= Math.ceil(doc.els.length * 0.7)) return { doc: fixed, verified: true };
-  return { doc };
+  const vnote = !check ? "error" : !check.ok ? `failed: ${String(check.error || "").slice(0, 80)}`
+    : !fixed ? `unparsed (${check.content?.length ?? 0} chars)` : `kept the first look (${fixed.els.length}/${doc.els.length} els)`;
+  return { doc, vnote };
 }
 
 // ── the director: the reference's RefDoc → the client's ─────────────────────────────────────────────────────────────
