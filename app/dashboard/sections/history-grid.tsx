@@ -2166,7 +2166,7 @@ function HistoryCardInner({
   const [resubOpen, setResubOpen] = useState(false);
   // 2-step flow: the script + captions are ready ("review") — read & fix, then render
   const [reviewOpen, setReviewOpen] = useState(false);
-  const motionMeta = item.metadata as { feature?: string; resubmits?: unknown; draft?: ReviewDraft; input?: { product?: string; videoUrl?: string; productImages?: string[] } } | null | undefined;
+  const motionMeta = item.metadata as { feature?: string; resubmits?: unknown; draft?: ReviewDraft; input?: { product?: string; videoUrl?: string; productImages?: string[]; ref?: { id: string } } } | null | undefined;
   const isMotionReview = item.tab === "motion" && item.status === "review";
   const canMotionResubmit = item.tab === "motion" && item.status === "done"
     && motionMeta?.feature === "motion-edit" && !!motionMeta?.input?.videoUrl;
@@ -3288,6 +3288,7 @@ function HistoryCardInner({
         <MotionReviewDialog
           id={item.id}
           draft={motionMeta?.draft ?? {}}
+          tiru={!!motionMeta?.input?.ref?.id}
           onClose={() => setReviewOpen(false)}
           onDone={() => {
             setReviewOpen(false);
@@ -3317,6 +3318,7 @@ function HistoryCardInner({
         <MotionResubmitDialog
           id={item.id}
           hasScript={hasMotionScript}
+          tiru={!!motionMeta?.input?.ref?.id}
           product={motionMeta?.input?.product}
           images={motionMeta?.input?.productImages}
           onClose={() => setResubOpen(false)}

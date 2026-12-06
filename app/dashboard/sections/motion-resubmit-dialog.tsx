@@ -14,8 +14,10 @@ import MotionPhotoPicker from "../tabs/motion-photo-picker";
 
 const GREEN = "linear-gradient(135deg, #22c55e, #4ade80)";
 
-export default function MotionResubmitDialog({ id, product: product0, images: images0, note, hasScript, onClose, onDone }: {
+export default function MotionResubmitDialog({ id, product: product0, images: images0, note, hasScript, tiru = false, onClose, onDone }: {
   id: string;
+  /** "🎯 Tiru Gaya": no product name / photos needed (the reference's design is the edit) */
+  tiru?: boolean;
   /** The card has a saved script — the new video is rendered straight from it. */
   hasScript?: boolean;
   /** The job's current product name / photos (pre-filled). */
@@ -30,7 +32,7 @@ export default function MotionResubmitDialog({ id, product: product0, images: im
   const [images, setImages] = useState<string[]>(() => (images0 ?? []).filter((u) => /^https:\/\//.test(String(u))).slice(0, 5));
   const [imgBusy, setImgBusy] = useState(false);
   const [busy, setBusy] = useState(false);
-  const ready = !!product.trim() && images.length > 0 && !imgBusy && !busy;
+  const ready = (tiru || (!!product.trim() && images.length > 0)) && !imgBusy && !busy;
 
   async function submit() {
     if (!ready) return;
@@ -70,7 +72,7 @@ export default function MotionResubmitDialog({ id, product: product0, images: im
             {note && <span className="block font-normal text-[var(--color-text-muted)] mt-0.5">{note}</span>}
           </div>
           <label className="block text-[11px] font-bold text-[var(--color-text-primary)] mb-1">
-            Nama produk <span style={{ color: "#ef4444" }}>*</span>
+            Nama produk {tiru ? <span className="font-normal text-[var(--color-text-muted)]">(pilihan)</span> : <span style={{ color: "#ef4444" }}>*</span>}
           </label>
           <input
             value={product}
@@ -82,12 +84,14 @@ export default function MotionResubmitDialog({ id, product: product0, images: im
             style={{ border: "1px solid var(--color-border)", background: "var(--color-bg)", color: "var(--color-text-primary)" }}
           />
           <div className="text-[10px] text-[var(--color-text-muted)] mb-3">Ejaan betul nama produk — AI guna untuk caption &amp; skrip.</div>
+          {!tiru && (<>
           <label className="block text-[11px] font-bold text-[var(--color-text-primary)] mb-1">
             Gambar produk <span style={{ color: "#ef4444" }}>*</span> <span className="font-normal text-[var(--color-text-muted)]">(1–5)</span>
           </label>
           <div className="mb-3">
             <MotionPhotoPicker value={images} onChange={setImages} disabled={busy} onBusyChange={setImgBusy} />
           </div>
+          </>)}
           <div className="grid grid-cols-2 gap-2">
             <button onClick={onClose} disabled={busy}
               className="py-2 rounded-xl text-[12px] font-bold disabled:opacity-40"

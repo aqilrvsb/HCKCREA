@@ -39,10 +39,12 @@ const inputCls = "w-full px-3 py-2 rounded-lg text-[12px] outline-none";
 const inputStyle = { border: "1px solid var(--color-border)", background: "var(--color-bg)", color: "var(--color-text-primary)" } as const;
 const changedStyle = { border: "1px solid #facc15", background: "rgba(250,204,21,0.08)", color: "var(--color-text-primary)" } as const;
 
-export default function MotionReviewDialog({ id, draft, mode = "review", onClose, onDone }: {
+export default function MotionReviewDialog({ id, draft, mode = "review", tiru = false, onClose, onDone }: {
   id: string;
   draft: ReviewDraft;
   mode?: "review" | "script";
+  /** "🎯 Tiru Gaya": the reference's design is the edit — no headline / split-screen overlays to fill in */
+  tiru?: boolean;
   onClose: () => void;
   onDone: () => void;
 }) {
@@ -255,7 +257,7 @@ export default function MotionReviewDialog({ id, draft, mode = "review", onClose
               </div>
             )}
 
-            {!scriptMode && (
+            {!scriptMode && !tiru && (
               <div>
                 <span className={label}>🎬 Overlay — headline &amp; split-screen ({slots.length})</span>
                 <p className="text-[10px] text-[var(--color-text-muted)] mb-1.5 leading-snug">
