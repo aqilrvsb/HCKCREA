@@ -18,6 +18,7 @@ import { uploadOwn } from "@/lib/upload-own";
 import { LOCK_CAPTION_LOOKS } from "@/lib/motion-manual";
 import { uploadImage } from "@/lib/upload-image";
 import { withRetry } from "./motion-photo-picker";
+import { uploadToLink } from "@/lib/upload-parts";
 import MotionStylePicker from "./motion-style-picker";
 
 /** Most clips one "Jana" starts at once (the render route's MAX_RENDER_CLIPS). */
@@ -312,7 +313,7 @@ export default function ClipperTab({ projectId }: { projectId?: string }) {
   }, [jobs, picked]);
 
   // ── upload ──
-  const xhrRef = useRef<XMLHttpRequest | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
   async function pickFile(f: File | null) {
     setError(null);
     if (!f) return;
@@ -329,25 +330,11 @@ export default function ClipperTab({ projectId }: { projectId?: string }) {
         const d = await r.json().catch(() => ({}));
         if (!r.ok || !d?.upload_url) throw Object.assign(new Error(d?.error || "Tak dapat link upload"), { retry: r.status >= 500 });
         const host = (() => { try { return new URL(d.upload_url).host; } catch { return ""; } })();
-        return new Promise<string>((resolve, reject) => {
-          const fail = (msg: string, retry: boolean) => { failedHost = host; reject(Object.assign(new Error(msg), { retry })); };
-          const xhr = new XMLHttpRequest();
-          xhrRef.current = xhr;
-          xhr.open("POST", d.upload_url);
-          xhr.setRequestHeader("Content-Type", f.type || "video/mp4");
-          xhr.upload.onprogress = (e) => { if (e.lengthComputable) setFile((x) => (x ? { ...x, pct: Math.round((e.loaded / e.total) * 100) } : x)); };
-          xhr.onload = () => {
-            // 404 = that Modal workspace is switched off: another account takes the retry
-            const retry = xhr.status >= 500 || xhr.status === 404;
-            try {
-              const j = JSON.parse(xhr.responseText || "{}");
-              if (xhr.status >= 200 && xhr.status < 300 && j?.url) resolve(j.url);
-              else fail(j?.error || `Upload gagal (${xhr.status})`, retry);
-            } catch { fail(`Upload gagal (${xhr.status})`, retry); }
-          };
-          xhr.onerror = () => fail("Upload gagal — semak sambungan internet.", true);
-          xhr.send(f);
-        });
+        // in parts (a single long POST is cut by Modal at 150 s — a 1 GB source never finished on a normal line)
+        const ac = new AbortController();
+        abortRef.current = ac;
+        return uploadToLink(d.upload_url, f, (pct) => setFile((x) => (x ? { ...x, pct: Math.min(99, pct) } : x)), ac.signal)
+          .catch((e) => { failedHost = host; throw e; });
       });
       setFile((x) => (x ? { ...x, url, pct: 100 } : x));
     } catch (e: any) {
@@ -772,7 +759,7 @@ export default function ClipperTab({ projectId }: { projectId?: string }) {
                   )}
                 </div>
                 <span className="text-[11px] font-bold" style={{ color: file.url ? "#22c55e" : THEME.primary }}>{file.url ? "✓ Siap" : `${file.pct}%`}</span>
-                <button type="button" onClick={() => { xhrRef.current?.abort(); setFile(null); }} aria-label="Buang"><X className="w-4 h-4 text-[var(--color-text-muted)]" /></button>
+                <button type="button" onClick={() => { abortRef.current?.abort(); setFile(null); }} aria-label="Buang"><X className="w-4 h-4 text-[var(--color-text-muted)]" /></button>
               </div>
             )}
           </div>

@@ -15,6 +15,7 @@ import { uploadImage } from "@/lib/upload-image";
 import { MOTION_AD_PRESETS, MOTION_EDIT_PRESETS, type MotionPreset } from "@/lib/motion-prompts";
 import { MOTION_STYLES, type MotionStyleId } from "@/lib/motion-styles";
 import MotionPhotoPicker, { MAX_PRODUCT_PHOTOS, withRetry } from "./motion-photo-picker";
+import { uploadToLink } from "@/lib/upload-parts";
 import MotionManualPanel from "./motion-manual-panel";
 import MotionStylePanel from "./motion-style-panel";
 import type { MotionLocks } from "@/lib/motion-manual";
@@ -384,24 +385,9 @@ export default function MotionTab({ projectId }: { projectId?: string }) {
       const d = await r.json().catch(() => ({}));
       if (!r.ok || !d?.upload_url) throw Object.assign(new Error(d?.error || "Tak dapat link upload"), { retry: r.status >= 500 });
       const host = (() => { try { return new URL(d.upload_url).host; } catch { return ""; } })();
-      return new Promise<string>((resolve, reject) => {
-        const fail = (msg: string, retry: boolean) => { failedHost = host; reject(Object.assign(new Error(msg), { retry })); };
-        const xhr = new XMLHttpRequest();
-        xhr.open("POST", d.upload_url);
-        xhr.setRequestHeader("Content-Type", v.file.type || "video/mp4");
-        xhr.upload.onprogress = (e) => { if (e.lengthComputable) patchVideo(v.key, { pct: Math.round((e.loaded / e.total) * 100) }); };
-        xhr.onload = () => {
-          // 404 = that Modal workspace is switched off: another account takes the retry
-          const retry = xhr.status >= 500 || xhr.status === 404;
-          try {
-            const j = JSON.parse(xhr.responseText || "{}");
-            if (xhr.status >= 200 && xhr.status < 300 && j?.url) resolve(j.url);
-            else fail(j?.error || `Upload gagal (${xhr.status})`, retry);
-          } catch { fail(`Upload gagal (${xhr.status})`, retry); }
-        };
-        xhr.onerror = () => fail("Upload gagal — semak sambungan internet.", true);
-        xhr.send(v.file);
-      });
+      // a big video goes in parts (a single long POST is cut by Modal at 150 s on a slow line)
+      return uploadToLink(d.upload_url, v.file, (pct) => patchVideo(v.key, { pct: Math.min(99, pct) }))
+        .catch((e) => { failedHost = host; throw e; });
     };
     // a dropped connection (SSL reset, flaky mobile data), a 5xx or a switched-off account is retried
     return withRetry(send);

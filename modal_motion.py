@@ -230,6 +230,19 @@ def _b2_public_url(b2_key: str) -> str:
     return f"https://{bucket}.{host}/" + "/".join(quote(p, safe="") for p in b2_key.split("/"))
 
 
+def _b2_s3():
+    """The content bucket's S3 client (B2) + bucket name."""
+    import boto3
+    from botocore.config import Config
+    endpoint, region, access_key, secret_key, bucket = _b2_content_config()
+    return boto3.client(
+        "s3", endpoint_url=endpoint, region_name=region,
+        aws_access_key_id=access_key, aws_secret_access_key=secret_key,
+        config=Config(signature_version="s3v4", s3={"addressing_style": "virtual"},
+                      retries={"max_attempts": 3, "mode": "standard"}, connect_timeout=30, read_timeout=300),
+    ), bucket
+
+
 def _upload_b2(local_path: Path, b2_key: str, content_type: str) -> str:
     if not local_path.exists() or local_path.stat().st_size < 1024:
         raise RuntimeError(f"Upload skipped: {local_path.name} missing or empty")
@@ -5793,17 +5806,14 @@ def api():
         except Exception as e:  # noqa: BLE001
             return JSONResponse({"ok": False, "error": str(e)[:300]}, status_code=500)
 
-    @web.post("/upload")
-    async def upload(request: Request, key: str = "", exp: str = "", sig: str = ""):
-        import asyncio
-        if not _upload_sig_ok(key, exp, sig):
-            return JSONResponse({"ok": False, "error": "invalid or expired upload link"}, status_code=403)
+    def _upload_rules(key: str, ctype_header: str):
+        """(content type, byte limit, too-big message) for an upload key, or a JSONResponse refusing it."""
         # motion-uploads/… = the client's video; motion-images/… = their product photos;
         # vgc-uploads/… = Custom Style (VGC) material: images, footage or a voice-over
         is_image = key.startswith("motion-images/")
         is_vgc = key.startswith("vgc-uploads/")
         is_clip = key.startswith("clipper-uploads/")  # CLIPPER: a long source video
-        ctype = (request.headers.get("content-type") or ("image/jpeg" if is_image else "video/mp4")).split(";")[0].strip()
+        ctype = (ctype_header or ("image/jpeg" if is_image else "video/mp4")).split(";")[0].strip()
         if is_vgc:
             if not ctype.startswith(("image/", "video/", "audio/")):
                 return JSONResponse({"ok": False, "error": "image, video or audio files only"}, status_code=415)
@@ -5812,6 +5822,99 @@ def api():
         limit = MAX_IMAGE_UPLOAD if is_image else MAX_CLIP_UPLOAD if is_clip else MAX_UPLOAD
         too_big = ("image too large (max 12MB)" if is_image else "file too large (max 300MB)" if is_vgc
                    else "video too large (max 1GB)" if is_clip else "video too large (max 300MB)")
+        return ctype, limit, too_big
+
+    # ── a big file in parts (B2 multipart): Modal cuts any web request at 150 s (→ a 303 the browser can't follow), so a
+    # video on a slow line (60 MB at 2 Mbps = 4 min) never finished as one POST and restarted from 0 % forever. Each
+    # part is short, and a failed part is retried alone. start → part × n → done, all under the same signed link.
+    UPLOAD_PART = 8 * 1024 * 1024
+
+    @web.post("/upload-start")
+    async def upload_start(request: Request, key: str = "", exp: str = "", sig: str = "", size: int = 0):
+        import asyncio
+        if not _upload_sig_ok(key, exp, sig):
+            return JSONResponse({"ok": False, "error": "invalid or expired upload link"}, status_code=403)
+        rules = _upload_rules(key, request.headers.get("content-type") or "")
+        if isinstance(rules, JSONResponse):
+            return rules
+        ctype, limit, too_big = rules
+        if size > limit:
+            return JSONResponse({"ok": False, "error": too_big}, status_code=413)
+        try:
+            s3, bucket = _b2_s3()
+            r = await asyncio.to_thread(s3.create_multipart_upload, Bucket=bucket, Key=key, ContentType=ctype,
+                                        CacheControl="public, max-age=2592000, immutable")
+            return {"ok": True, "upload_id": r["UploadId"], "part": UPLOAD_PART}
+        except Exception as e:  # noqa: BLE001
+            return JSONResponse({"ok": False, "error": str(e)[:300]}, status_code=500)
+
+    @web.post("/upload-part")
+    async def upload_part(request: Request, key: str = "", exp: str = "", sig: str = "", upload_id: str = "", n: int = 0):
+        import asyncio
+        if not _upload_sig_ok(key, exp, sig):
+            return JSONResponse({"ok": False, "error": "invalid or expired upload link"}, status_code=403)
+        if not upload_id or not (1 <= n <= MAX_CLIP_UPLOAD // UPLOAD_PART + 1):
+            return JSONResponse({"ok": False, "error": "bad part"}, status_code=400)
+        with tempfile.NamedTemporaryFile(suffix=".part", delete=False) as f:
+            tmp = Path(f.name)
+            got = 0
+            async for chunk in request.stream():
+                got += len(chunk)
+                if got > UPLOAD_PART + 1024 * 1024:
+                    tmp.unlink(missing_ok=True)
+                    return JSONResponse({"ok": False, "error": "part too large"}, status_code=413)
+                f.write(chunk)
+        try:
+            if not got:
+                return JSONResponse({"ok": False, "error": "empty part"}, status_code=400)
+            s3, bucket = _b2_s3()
+
+            def _put():
+                with open(tmp, "rb") as fh:
+                    return s3.upload_part(Bucket=bucket, Key=key, UploadId=upload_id, PartNumber=n, Body=fh)
+            r = await asyncio.to_thread(_put)
+            return {"ok": True, "etag": r["ETag"], "bytes": got}
+        except Exception as e:  # noqa: BLE001
+            return JSONResponse({"ok": False, "error": str(e)[:300]}, status_code=500)
+        finally:
+            tmp.unlink(missing_ok=True)
+
+    @web.post("/upload-done")
+    async def upload_done(payload: dict, key: str = "", exp: str = "", sig: str = "", upload_id: str = ""):
+        import asyncio
+        if not _upload_sig_ok(key, exp, sig):
+            return JSONResponse({"ok": False, "error": "invalid or expired upload link"}, status_code=403)
+        try:
+            parts = sorted(({"PartNumber": int(p["n"]), "ETag": str(p["etag"])} for p in (payload.get("parts") or [])),
+                           key=lambda p: p["PartNumber"])
+        except Exception:  # noqa: BLE001
+            return JSONResponse({"ok": False, "error": "bad parts"}, status_code=400)
+        if not upload_id or not parts or [p["PartNumber"] for p in parts] != list(range(1, len(parts) + 1)):
+            return JSONResponse({"ok": False, "error": "bad parts"}, status_code=400)
+        try:
+            s3, bucket = _b2_s3()
+            await asyncio.to_thread(s3.complete_multipart_upload, Bucket=bucket, Key=key, UploadId=upload_id,
+                                    MultipartUpload={"Parts": parts})
+            return {"ok": True, "url": _b2_public_url(key)}
+        except Exception as e:  # noqa: BLE001
+            # an upload id already completed (a retried "done" after a lost answer) = the file is there
+            if "NoSuchUpload" in str(e):
+                try:
+                    await asyncio.to_thread(s3.head_object, Bucket=bucket, Key=key)
+                    return {"ok": True, "url": _b2_public_url(key)}
+                except Exception:  # noqa: BLE001
+                    pass
+            return JSONResponse({"ok": False, "error": str(e)[:300]}, status_code=500)
+
+    @web.post("/upload")
+    async def upload(request: Request, key: str = "", exp: str = "", sig: str = ""):
+        import asyncio
+        if not _upload_sig_ok(key, exp, sig):
+            return JSONResponse({"ok": False, "error": "invalid or expired upload link"}, status_code=403)
+        rules = _upload_rules(key, request.headers.get("content-type") or "")
+        if isinstance(rules, JSONResponse):
+            return rules
+        ctype, limit, too_big = rules
         declared = int(request.headers.get("content-length") or 0)
         if declared > limit:
             return JSONResponse({"ok": False, "error": too_big}, status_code=413)
