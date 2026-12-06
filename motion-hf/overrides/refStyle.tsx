@@ -505,7 +505,7 @@ export const MotionRef: React.FC<RefProps> = (p) => {
     const secAt = (f: number) => { let sc = secs[0].sc; for (const q of secs) if (q.s <= f) sc = q.sc; return sc; };
 
     const els = doc.els.map((el, k) => {
-      const s = cueF(el.at, -1);
+      let s = cueF(el.at, -1);
       if (s < 0 || s > last) return null;
       const dflt = el.k === 'list' ? 6 : el.k === 'follow' || el.k === 'tiles' || el.k === 'comment' ? 4 : el.k === 'draw' ? 2.5 : 3;
       let e = el.to !== undefined ? cueF(el.to, s / fps + dflt) : s + fr(dflt);
@@ -517,6 +517,8 @@ export const MotionRef: React.FC<RefProps> = (p) => {
       if (el.k === 'list') {
         items = el.items.map((it) => { const f = Math.max(s, cueF(it.at, s / fps)); return { f, done: it.done !== undefined ? Math.max(f + 4, cueF(it.done, f / fps + 0.8)) : f + fr(0.8), t: it.t, ...(it.r ? { r: it.r } : {}) }; });
         if (el.to === undefined) e = Math.min(durationInFrames, Math.max(...items.map((it) => it.done)) + fr(2));
+        // a card with no header comes in with its first item (an empty box was showing before it)
+        if (!el.head && items.length) { s = Math.max(s, Math.min(...items.map((it) => it.f)) - 4); e = Math.min(durationInFrames, Math.max(e, s + 6)); }
         if (el.stamp) stampF = cueF(el.stamp.at, -1);
       }
       if (el.k === 'follow' && el.btn.at !== undefined) btnF = cueF(el.btn.at, -1);
@@ -652,7 +654,9 @@ export const MotionRef: React.FC<RefProps> = (p) => {
       const ghost = (c?: string) => { const a = rgbOf(c); return !!a && [bg.c, bg.c2].some((x) => { const v = rgbOf(x); return !!v && Math.hypot(a[0] - v[0], a[1] - v[1], a[2] - v[2]) < 16; }); };
       if (!te.lines.some((l) => ghost(l.c) || l.runs.some((r) => !r.hl && ghost(r.c)))) continue;
       const rt = rectOf(q), area = Math.max(1, (rt.x1 - rt.x0) * (rt.y1 - rt.y0));
-      if (els.some((o) => { const b = o !== q && o.s < q.e && q.s < o.e ? backing(o) : null; return !!b && over(rt.x0, rt.x1, b.x0, b.x1) * over(rt.y0, rt.y1, b.y0, b.y1) / area > 0.5; })) continue;
+      const card = els.find((o) => { const b = o !== q && o.s < q.e && q.s < o.e ? backing(o) : null; return !!b && over(rt.x0, rt.x1, b.x0, b.x1) * over(rt.y0, rt.y1, b.y0, b.y1) / area > 0.5; });
+      // on its card: it comes in with the card (it is unreadable on the bare background before)
+      if (card) { if (card.s > q.s) q.s = Math.min(card.s, q.e - 6); continue; }
       // the section's other text colours, the farthest from its background
       const ref = rgbOf(bg.c) ?? [128, 128, 128];
       let best = '', bd = 0;

@@ -307,12 +307,15 @@ export function cleanRefDoc(raw: unknown): RefDoc | null {
       const name = str(e.name?.t, 30);
       const bf = fontOf(e.btn?.f, { f: "inter", w: 800 });
       if (!name) continue;
+      // a cue is never the button's text: "dt": "w63" meant WHEN it turns (the button read "w63" after the tap)
+      const bt = str(e.btn?.t, 16), dt = str(e.btn?.dt, 18);
+      const bat = cue(e.btn?.at) ?? (CUE.test(dt) ? cue(dt) : undefined);
       els.push({ ...b, k: "follow", x: num(e.x, 0, W, 54), y: num(e.y, 0, H, 160), w: num(e.w, 300, 1080, 972), ...(e.box ? { box: boxOf(e.box, pal) } : {}),
         ...(e.ring ? { ring: colorOf(e.ring, pal, "#C79E57") } : {}),
         name: { t: name, f: nf, c: colorOf(e.name?.c, pal, "#111111"), sz: num(e.name?.sz, 20, 120, 52) },
         ...(e.sub && str(e.sub.t, 30) ? { sub: { t: str(e.sub.t, 30), f: fontOf(e.sub.f, { f: "playfair", w: 700, i: true }), c: colorOf(e.sub.c, pal, "#C79E57"), sz: num(e.sub.sz, 16, 100, 36) } } : {}),
-        btn: { t: str(e.btn?.t, 16) || "Follow", f: bf, sz: num(e.btn?.sz, 16, 80, 34), c: colorOf(e.btn?.c, pal, "#FFFFFF"), bg: colorOf(e.btn?.bg, pal, "#111111"),
-          dt: str(e.btn?.dt, 18) || "Following ✓", dc: colorOf(e.btn?.dc, pal, "#111111"), dbg: colorOf(e.btn?.dbg, pal, "#C79E57"), ...(cue(e.btn?.at) !== undefined ? { at: cue(e.btn.at) } : {}) } });
+        btn: { t: (CUE.test(bt) ? "" : bt) || "Follow", f: bf, sz: num(e.btn?.sz, 16, 80, 34), c: colorOf(e.btn?.c, pal, "#FFFFFF"), bg: colorOf(e.btn?.bg, pal, "#111111"),
+          dt: (CUE.test(dt) ? "" : dt) || "Following ✓", dc: colorOf(e.btn?.dc, pal, "#111111"), dbg: colorOf(e.btn?.dbg, pal, "#C79E57"), ...(bat !== undefined ? { at: bat } : {}) } });
     } else if (e.k === "image") {
       const q = str(e.q, 80);
       if (!q && !e.src) continue;
