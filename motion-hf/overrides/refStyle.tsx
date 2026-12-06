@@ -18,6 +18,12 @@ export type RefProps = {
 };
 
 const W = 1080, H = 1920;
+const rgbOf = (c?: string) => { const m = /^#([0-9a-f]{6})$/i.exec(c ?? ''); if (!m) return null; const n = parseInt(m[1], 16); return [n >> 16, (n >> 8) & 255, n & 255]; };
+/** a colour within a hair of the section's background (c / c2) */
+const nearBg = (c: string | undefined, bg: Section['bg']) => {
+  const a = rgbOf(c);
+  return !!a && [bg.c, bg.c2].some((x) => { const v = rgbOf(x); return !!v && Math.hypot(a[0] - v[0], a[1] - v[1], a[2] - v[2]) < 42; });
+};
 const clamp01 = (x: number) => Math.min(1, Math.max(0, x));
 const smooth = (x: number) => { const t = clamp01(x); return t * t * (3 - 2 * t); };
 const backOut = Easing.out(Easing.back(1.7));
@@ -510,12 +516,34 @@ export const MotionRef: React.FC<RefProps> = (p) => {
       }
       if (el.k === 'comment' && el.reply) replyF = cueF(el.reply.at, -1);
 
+      // ── a text block stays on the canvas: an x that is plainly the block's LEFT edge while it is centred / right-aligned
+      // (it would start off-screen) is read as that; then it is pushed inside the frame. A "box" in the section's own
+      // colour is the background measured around the letters, not a panel — dropped.
+      let x = 'x' in el ? el.x : 0;
+      let tbox = el.k === 'text' ? el.box : undefined;
+      if (el.k === 'text' && lay) {
+        const al = el.al ?? 'c';
+        const padX = tbox ? tbox.px ?? 24 : 0;
+        const span = el.w ?? lay.w;
+        if (al === 'c' && x - lay.w / 2 - padX < 0 && x + span <= W) x += span / 2;
+        else if (al === 'r' && x - lay.w - padX < 0 && x + span <= W) x += span;
+        const left = (al === 'l' ? x : al === 'r' ? x - lay.w : x - lay.w / 2) - padX;
+        const right = left + lay.w + padX * 2;
+        if (left < 24) x += 24 - left;
+        else if (right > W - 24) x -= Math.min(right - (W - 24), left - 24);
+        if (tbox?.bg && !tbox.bw) {
+          let sc = secs[0].sc;
+          for (const q of secs) if (q.s <= s) sc = q.sc;
+          if (nearBg(tbox.bg, sc.bg) || (!tbox.px && !tbox.py)) tbox = undefined;
+        }
+      }
+
       // ── the client's speaker is not the reference's: keep each element's relation to the head ──
       let y = 'y' in el ? el.y : 0;
       let layer = el.lay;
       const g = geoAt(s, e);
       if (g && el.k === 'text' && lay) {
-        const bl = el.al === 'l' ? el.x : el.al === 'r' ? el.x - lay.w : el.x - lay.w / 2;
+        const bl = el.al === 'l' ? x : el.al === 'r' ? x - lay.w : x - lay.w / 2;
         // a title behind the head: the share of its worst line the head hides
         const hidden = (yy: number) => {
           let top = yy, worst = 0;
@@ -543,16 +571,30 @@ export const MotionRef: React.FC<RefProps> = (p) => {
           : el.k === 'tiles' ? Math.ceil(el.items.length / el.cols) * (el.th + (el.gap ?? 12))
           : el.k === 'comment' ? el.text.sz * 2.4 + (el.box?.py ?? 20) * 2 + (el.reply ? el.reply.sz * 2 : 0)
           : (el as FollowEl).name.sz * 2 + ((el as FollowEl).box?.py ?? 22) * 2;
-        const bx = el.k === 'text' ? (el.al === 'l' ? el.x : el.al === 'r' ? el.x - bw : el.x - bw / 2) : (el as ListEl | FollowEl | TilesEl | CommentEl).x;
+        const bx = el.k === 'text' ? (el.al === 'l' ? x : el.al === 'r' ? x - bw : x - bw / 2) : (el as ListEl | FollowEl | TilesEl | CommentEl).x;
         const fa = (g.fx1 - g.fx0) * (g.fy1 - g.fy0);
         if ((over(bx, bx + bw, g.fx0, g.fx1) * over(y, y + bh, g.fy0, g.fy1)) / Math.max(1, fa) > 0.2) {
           if (g.fy0 - 16 - bh >= 150) y = g.fy0 - 16 - bh;
           else if (g.fy1 + 16 + bh <= H - 300) y = g.fy1 + 16;
         }
       }
-      const placed = { ...el, ...('y' in el ? { y } : {}), ...(layer ? { lay: layer } : {}) } as RefEl;
+      const placed = { ...el, ...('y' in el ? { y } : {}), ...(el.k === 'text' ? { x, box: tbox } : {}), ...(layer ? { lay: layer } : {}) } as RefEl;
       return { el: placed, k, s, e, lay, items, stampF, btnF, tiles, replyF };
     }).filter((x): x is NonNullable<typeof x> => !!x);
+    // one line in two faces read as two texts side by side ("Angin" + "terperangkap."): the second follows the first's
+    // real width (the client's words are not the reference's length — fixed x's collide or leave a hole)
+    const oneLine = els.filter((q) => q.el.k === 'text' && q.lay && q.lay.lines.length === 1 && ((q.el as TextEl).al ?? 'c') === 'l')
+      .sort((a, b) => (a.el as TextEl).x - (b.el as TextEl).x);
+    for (const b of oneLine) {
+      const bsz = b.lay!.lines[0].sz;
+      for (const a of oneLine) {
+        const be = b.el as TextEl, ae = a.el as TextEl, asz = a.lay!.lines[0].sz;
+        if (a === b || ae.x >= be.x || a.e <= b.s || b.e <= a.s || Math.abs(ae.y - be.y) > 0.6 * Math.min(asz, bsz)) continue;
+        const aEnd = ae.x + a.lay!.w + (ae.box ? (ae.box.px ?? 24) * 2 : 0);
+        if (be.x - aEnd > 3 * asz) continue;
+        b.el = { ...be, x: Math.round(aEnd + 0.28 * Math.max(asz, bsz)) };
+      }
+    }
 
     // captions
     const cap = doc.captions;

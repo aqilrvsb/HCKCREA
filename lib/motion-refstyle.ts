@@ -14,7 +14,7 @@ import { followShareLink } from "@/lib/scraper";
 import { getTikHubConfig } from "@/lib/settings";
 import { createAdminClient } from "@/lib/supabase/admin";
 
-export const REF_VERSION = 4;
+export const REF_VERSION = 5;
 
 export type RefWord = { w: string; t: number; e?: number };
 export type RefCache = {
@@ -196,7 +196,9 @@ els — every graphic other than the captions, in order of appearance. Common fi
 const SPECIMEN = () => `${siteUrl()}/refstyle-specimen.jpg`;
 
 const MEASURE = `HOW TO MEASURE (this is what makes the copy exact)
-- MEASURED TYPE (in the request, per key frame) comes from OCR + matching every word's shape against these very fonts on the real pixels: its font key / weight / italic, size (= the RefDoc "sz"), position (x, y = top-left of the ink, canvas px) and colours are FACTS — use them as they are, over your own impression. Words close together on one line in the same face = one line / run. A word it lists in a different face inside a line = its own run. Text it does not list (missed by OCR): judge it yourself as below.
+- MEASURED TYPE (in the request, per key frame) comes from OCR + matching every word's shape against these very fonts on the real pixels: its font key / weight / italic, size (= the RefDoc "sz"), position (x, y = top-left of the ink, canvas px) and colours are FACTS — use them as they are, over your own impression. Words close together on one line in the same face = one line / run. A word it lists in a different face inside a line = its own run. "around #hex" is the colour AROUND the letters (usually just the background) — it is NOT a box: give a text a "box" only when the frame shows a visible panel / pill / card shape behind it. Text it does not list (missed by OCR): judge it yourself as below.
+- ONE VISUAL LINE = ONE text element: words that sit side by side on one baseline (even in two faces or colours, "Angin terperangkap.", "PUNCA ANGIN") are ONE line of that element with a run per style — never two elements placed side by side, never two stacked lines. Two stacked lines only when the frame shows them stacked.
+- x by alignment: "al":"l" → x = the LEFT edge of the text; "al":"c" → x = its CENTRE (the middle of the measured span); "al":"r" → x = its RIGHT edge.
 - FONTS: compare every text with image 1, the FONT SPECIMEN (each row = a font key in red, then text in that face). Decide by letterforms: serif (feet, thick/thin strokes) or sans; condensed or wide; italic; handwriting; monospace. A serif caption is "instrument"/"playfair"/"dmserif", never a sans. A heavy wide grotesk title is "archivo". Never fall back to "inter"/"montserrat" unless the letters really are those.
 - POSITIONS and SIZES: the key frames have RULERS outside the picture (red numbers = 1080×1920 canvas px: y down the left edge, x along the top). Read every element's top / left / centre and its cap height from the rulers. Font size sz = cap height ÷ 0.72 (lower-case text: x-height ÷ 0.5).
 - CAPTIONS: the subtitles of the speech (they change with every few words, same place and look throughout). Read their centre y on the ruler, their font from the specimen, their size, box colour / radius / padding, and how a key word differs (colour, italic font). A video whose frames show NO subtitles of the speech (only titles, labels and cards that summarise it) has "captions": {"on": false} — never invent captions the frames do not show; MEASURED TYPE with no line that changes every few words at one place is a strong sign of that.
@@ -236,17 +238,24 @@ function typeFacts(keys: RefFrames["keys"]): string {
   const out: string[] = [];
   for (const k of keys) {
     const ws = [...(k.type ?? [])].sort((a, b) => (Math.abs(a.y - b.y) < Math.max(10, Math.min(a.h, b.h) * 0.5) ? a.x - b.x : a.y - b.y));
-    const lines: { text: string; x: number; y: number; x1: number; font: string; wt: number; i: number; size: number; c: string; bg: string }[] = [];
+    const lines: { text: string; x: number; y: number; x1: number; font: string; wt: number; i: number; size: number; c: string; bg: string; cs: string[] }[] = [];
     for (const w of ws) {
       const last = lines[lines.length - 1];
       if (last && last.font === w.font && last.i === w.i && Math.abs(last.y - w.y) < Math.max(10, w.h * 0.5) && w.x - last.x1 < w.size * 0.9) {
         last.text += ` ${w.text}`;
         last.x1 = w.x + w.w;
-      } else lines.push({ text: w.text, x: w.x, y: w.y, x1: w.x + w.w, font: w.font, wt: w.wt, i: w.i, size: w.size, c: w.c, bg: w.bg });
+        last.cs.push(`${w.text} ${w.c}`);
+      } else lines.push({ text: w.text, x: w.x, y: w.y, x1: w.x + w.w, font: w.font, wt: w.wt, i: w.i, size: w.size, c: w.c, bg: w.bg, cs: [`${w.text} ${w.c}`] });
     }
     if (!lines.length) continue;
+    // a line whose words differ in colour ("PUNCA" white + "ANGIN" cyan): the colour of each word
+    const hex = (c: string) => [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16));
+    const differ = (l: (typeof lines)[number]) => l.cs.length > 1 && l.cs.some((x) => {
+      const a = hex(x.split(" ").pop() || l.c), b = hex(l.c);
+      return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) > 70;
+    });
     out.push(`t=${k.t.toFixed(2)} s: ` + lines.map((l) =>
-      `"${l.text}" ${l.font}${l.i ? " italic" : ""} ${l.wt} sz ${l.size} at x ${l.x}–${l.x1} y ${l.y}, ${l.c} on ${l.bg}`).join(" | "));
+      `"${l.text}" ${l.font}${l.i ? " italic" : ""} ${l.wt} sz ${l.size} at x ${l.x}–${l.x1} y ${l.y}, ${differ(l) ? `colours ${l.cs.join(", ")}` : l.c} around ${l.bg}`).join(" | "));
   }
   return out.join("\n");
 }
