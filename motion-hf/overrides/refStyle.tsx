@@ -496,6 +496,13 @@ export const MotionRef: React.FC<RefProps> = (p) => {
       return { fx0: fcx - hw, fx1: fcx + hw, fy0: fcy - hh + d, fy1: fcy + hh + d, ht: fcy - (fcy - top) * z + d, hx0: fcx - hw * 1.5, hx1: fcx + hw * 1.5 };
     };
     const over = (a0: number, a1: number, b0: number, b1: number) => Math.max(0, Math.min(a1, b1) - Math.max(a0, b0));
+    // a card's height as laid out (estimate)
+    const cardH = (el: ListEl | FollowEl | TilesEl | CommentEl) => el.k === 'list'
+      ? (el.head ? el.head.sz * 1.1 + el.sz * 0.8 : 0) + el.items.length * (el.itemBox ? el.sz * (el.num ? 2.6 : 1.4) + (el.itemBox.py ?? 14) * 2 + (el.gapY ?? 16) : el.sz * 1.32 + (el.gapY ?? 16)) + (el.box?.py ?? 30) * 2
+      : el.k === 'tiles' ? Math.ceil(el.items.length / el.cols) * (el.th + (el.gap ?? 12))
+      : el.k === 'comment' ? el.text.sz * 2.4 + (el.box?.py ?? 20) * 2 + (el.reply ? el.reply.sz * 2 : 0)
+      : el.name.sz * 2 + (el.box?.py ?? 22) * 2;
+    const secAt = (f: number) => { let sc = secs[0].sc; for (const q of secs) if (q.s <= f) sc = q.sc; return sc; };
 
     const els = doc.els.map((el, k) => {
       const s = cueF(el.at, -1);
@@ -536,11 +543,7 @@ export const MotionRef: React.FC<RefProps> = (p) => {
         const right = left + lay.w + padX * 2;
         if (left < 24) x += 24 - left;
         else if (right > W - 24) x -= Math.min(right - (W - 24), left - 24);
-        if (tbox?.bg && !tbox.bw) {
-          let sc = secs[0].sc;
-          for (const q of secs) if (q.s <= s) sc = q.sc;
-          if (nearBg(tbox.bg, sc.bg) || (!tbox.px && !tbox.py)) tbox = undefined;
-        }
+        if (tbox?.bg && !tbox.bw && (nearBg(tbox.bg, secAt(s).bg) || (!tbox.px && !tbox.py))) tbox = undefined;
       }
 
       // ── the client's speaker is not the reference's: keep each element's relation to the head ──
@@ -571,11 +574,7 @@ export const MotionRef: React.FC<RefProps> = (p) => {
       // a card / text in front never sits on the face: above it when there is room, else below the chin
       if (g && layer !== 'back' && (el.k === 'text' || el.k === 'list' || el.k === 'follow' || el.k === 'tiles' || el.k === 'comment')) {
         const bw = el.k === 'text' && lay ? lay.w + (el.box ? (el.box.px ?? 24) * 2 : 0) : (el as ListEl | FollowEl | TilesEl | CommentEl).w;
-        const bh = el.k === 'text' && lay ? lay.h + (el.box ? (el.box.py ?? 14) * 2 : 0)
-          : el.k === 'list' ? (el.head ? el.head.sz * 1.1 + el.sz * 0.8 : 0) + el.items.length * (el.itemBox ? el.sz * (el.num ? 2.6 : 1.4) + (el.itemBox.py ?? 14) * 2 + (el.gapY ?? 16) : el.sz * 1.32 + (el.gapY ?? 16)) + (el.box?.py ?? 30) * 2
-          : el.k === 'tiles' ? Math.ceil(el.items.length / el.cols) * (el.th + (el.gap ?? 12))
-          : el.k === 'comment' ? el.text.sz * 2.4 + (el.box?.py ?? 20) * 2 + (el.reply ? el.reply.sz * 2 : 0)
-          : (el as FollowEl).name.sz * 2 + ((el as FollowEl).box?.py ?? 22) * 2;
+        const bh = el.k === 'text' && lay ? lay.h + (el.box ? (el.box.py ?? 14) * 2 : 0) : cardH(el as ListEl | FollowEl | TilesEl | CommentEl);
         const bx = el.k === 'text' ? (el.al === 'l' ? x : el.al === 'r' ? x - bw : x - bw / 2) : (el as ListEl | FollowEl | TilesEl | CommentEl).x;
         const fa = (g.fx1 - g.fx0) * (g.fy1 - g.fy0);
         if ((over(bx, bx + bw, g.fx0, g.fx1) * over(y, y + bh, g.fy0, g.fy1)) / Math.max(1, fa) > 0.2) {
@@ -635,6 +634,41 @@ export const MotionRef: React.FC<RefProps> = (p) => {
       if (q.btnF >= 0) q.btnF = Math.min(s2 + len - 10, s2 + Math.max(0, q.btnF - q.s));
       q.s = s2;
       q.e = Math.min(durationInFrames, s2 + len + fr(0.3));
+    }
+    // a text in the section's own colour is invisible: in the reference it sat on a card ("KAN" pink inside a dark list
+    // box) that the client's shorter content no longer puts under it. With no card / panel / own box behind it, such a
+    // run takes the section's most contrasting text colour.
+    const backing = (q: (typeof els)[number]) => {
+      const el = q.el;
+      if (el.k === 'draw') return el.shape === 'fill' ? { x0: el.x, x1: el.x + el.w, y0: el.y, y1: el.y + el.h } : null;
+      if (el.k === 'list' || el.k === 'tiles' || el.k === 'comment' || el.k === 'follow') return { x0: el.x, x1: el.x + el.w, y0: el.y, y1: el.y + cardH(el) };
+      return null;
+    };
+    for (const q of els) {
+      const te = q.el as TextEl;
+      if (te.k !== 'text' || !q.lay || te.box?.bg) continue;
+      const bg = secAt(q.s).bg;
+      // practically the same colour (a designed tone-on-tone word, e.g. a faint big "03", is further off and stays)
+      const ghost = (c?: string) => { const a = rgbOf(c); return !!a && [bg.c, bg.c2].some((x) => { const v = rgbOf(x); return !!v && Math.hypot(a[0] - v[0], a[1] - v[1], a[2] - v[2]) < 16; }); };
+      if (!te.lines.some((l) => ghost(l.c) || l.runs.some((r) => !r.hl && ghost(r.c)))) continue;
+      const rt = rectOf(q), area = Math.max(1, (rt.x1 - rt.x0) * (rt.y1 - rt.y0));
+      if (els.some((o) => { const b = o !== q && o.s < q.e && q.s < o.e ? backing(o) : null; return !!b && over(rt.x0, rt.x1, b.x0, b.x1) * over(rt.y0, rt.y1, b.y0, b.y1) / area > 0.5; })) continue;
+      // the section's other text colours, the farthest from its background
+      const ref = rgbOf(bg.c) ?? [128, 128, 128];
+      let best = '', bd = 0;
+      for (const o of els) {
+        if (o.el.k !== 'text' || secAt(o.s) !== secAt(q.s)) continue;
+        for (const l of (o.el as TextEl).lines) for (const c of [l.c, ...l.runs.map((r) => r.c)]) {
+          const v = rgbOf(c);
+          const dd = v ? Math.hypot(v[0] - ref[0], v[1] - ref[1], v[2] - ref[2]) : 0;
+          if (dd > bd) { bd = dd; best = c!; }
+        }
+      }
+      if (bd < 120) best = ref[0] * 0.299 + ref[1] * 0.587 + ref[2] * 0.114 > 150 ? '#111111' : '#FFFFFF';
+      const fix = (l: TextEl['lines'][number]) => ({ ...l, c: ghost(l.c) ? best : l.c, runs: l.runs.map((r) => (!r.hl && ghost(r.c) ? { ...r, c: best } : r)) });
+      q.el = { ...te, lines: te.lines.map(fix) };
+      // (the text is drawn from its layout's lines)
+      q.lay = { ...q.lay, lines: q.lay.lines.map((l) => ({ ...l, line: fix(l.line) })) };
     }
 
     // captions
