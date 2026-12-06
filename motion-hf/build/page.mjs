@@ -29,8 +29,19 @@ const FONT_FACES = [
   // the split headline's script line and boxed line (OFL)
   "@font-face{font-family:'Playfair Display';font-style:italic;font-weight:500;font-display:block;src:url(fonts/PlayfairDisplayItalic-latin.woff2) format('woff2')}",
   "@font-face{font-family:'JetBrains Mono';font-style:normal;font-weight:500;font-display:block;src:url(fonts/JetBrainsMono500-latin.woff2) format('woff2')}",
+  // "🎯 Tiru Gaya" faces (OFL, motion-hf/fonts/OFL-StyleFonts.txt): editorial serif, its italic, bold italic, handwriting, condensed
+  "@font-face{font-family:'Instrument Serif';font-style:normal;font-weight:400;font-display:block;src:url(fonts/InstrumentSerif-latin.woff2) format('woff2')}",
+  "@font-face{font-family:'Instrument Serif';font-style:italic;font-weight:400;font-display:block;src:url(fonts/InstrumentSerifItalic-latin.woff2) format('woff2')}",
+  "@font-face{font-family:'Playfair Display';font-style:italic;font-weight:700;font-display:block;src:url(fonts/PlayfairDisplayItalic700-latin.woff2) format('woff2')}",
+  "@font-face{font-family:'Caveat';font-style:normal;font-weight:700;font-display:block;src:url(fonts/Caveat700-latin.woff2) format('woff2')}",
+  "@font-face{font-family:'Oswald';font-style:normal;font-weight:600;font-display:block;src:url(fonts/Oswald600-latin.woff2) format('woff2')}",
+  "@font-face{font-family:'DM Serif Display';font-style:normal;font-weight:400;font-display:block;src:url(fonts/DMSerifDisplay-latin.woff2) format('woff2')}",
+  "@font-face{font-family:'DM Serif Display';font-style:italic;font-weight:400;font-display:block;src:url(fonts/DMSerifDisplayItalic-latin.woff2) format('woff2')}",
   ...STYLE_FONTS.map(([family, weight, file]) => `@font-face{font-family:'${family}';font-style:normal;font-weight:${weight};font-display:block;src:url(fonts/${file}) format('woff2')}`),
 ].join("\n");
+// the files those faces load (every one ships with the page)
+export const FONT_FILES = [...new Set([...FONT_FACES.matchAll(/url\(fonts\/([^)]+)\)/g)].map((m) => m[1]))];
+export { FONT_FACES };
 const FONT_RULES = [
   ".hf-f1{font-family:'Permanent Marker',cursive}",
   ".hf-f2{font-family:'Patrick Hand',cursive}",
@@ -127,7 +138,7 @@ ${items.join("\n")}
 `;
   fs.mkdirSync(path.join(outDir, "fonts"), { recursive: true });
   const fontsSrc = new URL("../fonts/", import.meta.url);
-  for (const f of ["PermanentMarker-latin.woff2", "PatrickHand-latin.woff2", "PlayfairDisplayItalic-latin.woff2", "JetBrainsMono500-latin.woff2", ...STYLE_FONTS.map((x) => x[2])]) {
+  for (const f of FONT_FILES) {
     fs.copyFileSync(new URL(f, fontsSrc), path.join(outDir, "fonts", f));
   }
   fs.copyFileSync(new URL("../node_modules/gsap/dist/gsap.min.js", import.meta.url), path.join(outDir, "gsap.min.js"));

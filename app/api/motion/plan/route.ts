@@ -13,6 +13,7 @@ import { applySpelling, enrichHeadlines, fixPlanText, spellPairs, type HeadlineP
 import { overlayHeadlines } from "@/lib/clipper-overlay";
 import { ingredientShots, type IngredientShot } from "@/lib/motion-ingredients";
 import { alertAiDown } from "@/lib/ai-down-alert";
+import { directRef, loadRefStyle } from "@/lib/motion-refstyle";
 
 type PlanWord = { i: number; w: string; t: number; e?: number };
 
@@ -176,6 +177,28 @@ export async function POST(req: Request) {
     const { data: cur } = await admin.from("history").select("metadata").eq("id", id).maybeSingle();
     await admin.from("history").update({ metadata: { ...(cur?.metadata || {}), caption_fixes: fixes.slice(0, 40) } }).eq("id", id);
     return NextResponse.json({ ok: true, fixes });
+  }
+  // "🎯 Tiru Gaya": the shared reference analysis → the same design on this client's words (MotionRef renders it)
+  if (input?.ref?.id) {
+    const ref = await loadRefStyle(input.ref.id);
+    if (!ref) return NextResponse.json({ ok: false, error: "rujukan belum dibaca" }, { status: 502 });
+    const res = await directRef({ ref, words, dur: duration, product: input.product, note: input.instructions, deadline: t0 + PLAN_BUDGET_MS });
+    if ("error" in res) {
+      const tries = Number(row?.metadata?.ai_retry) || 0;
+      if (tries >= AI_DOWN_RETRIES || !row?.metadata?.start_payload) await alertAiDown(`Motion Tiru Gaya (video ${id.slice(0, 8)}, cubaan ${tries + 1})`, res.error);
+      return NextResponse.json({ ok: false, error: res.error }, { status: 502 });
+    }
+    const doc = res.doc;
+    if (input.captions === false) doc.captions = { ...doc.captions, on: false };
+    const { data: cur } = await admin.from("history").select("metadata").eq("id", id).maybeSingle();
+    await admin.from("history").update({
+      metadata: {
+        ...(cur?.metadata || {}), stage: "render",
+        plan: { tiru: ref.id, look: doc.name ?? null, els: doc.els.map((e) => e.k), sections: doc.sections.length, words: words.length, director: res.model ?? null, ms: Date.now() - t0 },
+        transcript: words.map((w: { w: string }) => w.w).join(" ").slice(0, 4000),
+      },
+    }).eq("id", id);
+    return NextResponse.json({ ok: true, plan: { ref: doc, captions: { on: doc.captions.on !== false }, fixes: [] } });
   }
   // CLIPPER "captions" mode: no director — the clip, its hook and the captions
   if (input?.clip?.mode === "captions") {

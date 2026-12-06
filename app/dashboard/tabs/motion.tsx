@@ -10,7 +10,7 @@
 // finished video with its guideline summary.
 
 import { useEffect, useRef, useState } from "react";
-import { Clapperboard, Loader2, Upload, X, Sparkles, Scissors, Wand2 } from "lucide-react";
+import { Clapperboard, Loader2, Upload, X, Sparkles, Scissors, Wand2, Target } from "lucide-react";
 import { uploadImage } from "@/lib/upload-image";
 import { MOTION_AD_PRESETS, MOTION_EDIT_PRESETS, type MotionPreset } from "@/lib/motion-prompts";
 import { MOTION_STYLES, type MotionStyleId } from "@/lib/motion-styles";
@@ -147,8 +147,10 @@ export default function MotionTab({ projectId }: { projectId?: string }) {
   // Default = AI Auto or "Saya nak pilih sendiri" (the manual picks); Custom Style = one of the 40 styles of the style
   // library, directed by the master director on the same engine (the owner's call, 2026-10-22: the VGC vault page is
   // gone from here). Motion always opens on Default.
-  const [look, setLook] = useState<"default" | "custom">("default");
+  // "🎯 Tiru Gaya": the client's video edited in the style of a TikTok video they paste (app/api/motion/tiru)
+  const [look, setLook] = useState<"default" | "custom" | "tiru">("default");
   const custom = look === "custom";
+  const tiru = look === "tiru";
   // Default renders on HyperFrames ("Padat" was retired 2026-10-21)
   const engine: Engine = "laju";
   const [mode, setMode] = useState<Mode>("edit");
@@ -240,6 +242,29 @@ export default function MotionTab({ projectId }: { projectId?: string }) {
   // order set with ◀ ▶, are joined into ONE video (/api/motion/merge) and that one goes through the usual Edit Video
   const [merge, setMerge] = useState(false);
   const [merging, setMerging] = useState(false);
+  // Tiru Gaya: the reference link and what the server knows of it (a style read once is shared by every client)
+  const [tiruLink, setTiruLink] = useState("");
+  const [tiruInfo, setTiruInfo] = useState<{ link: string; id: string; cached: boolean; author?: string | null; look?: string | null } | null>(null);
+  const [tiruChecking, setTiruChecking] = useState(false);
+  const [tiruErr, setTiruErr] = useState<string | null>(null);
+  // the client's changes to the copied style (e.g. "tukar warna hijau ke merah")
+  const [tiruNote, setTiruNote] = useState("");
+  async function checkTiru(raw: string) {
+    const link = raw.trim();
+    if (!link || tiruInfo?.link === link) return;
+    setTiruChecking(true);
+    setTiruErr(null);
+    try {
+      const r = await fetch(`/api/motion/tiru?link=${encodeURIComponent(link)}`);
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok || !d?.ok) { setTiruInfo(null); setTiruErr(d?.error || "Link tidak dapat dibaca."); return; }
+      setTiruInfo({ link, id: d.id, cached: !!d.cached, author: d.author ?? null, look: d.look ?? null });
+    } catch {
+      setTiruErr("Semakan link gagal — cuba lagi.");
+    } finally {
+      setTiruChecking(false);
+    }
+  }
 
   // Running jobs live in the History grid (placeholder cards poll their own status).
   // "Buat Iklan" can be switched off for everyone (motion_features.ad) or per
@@ -262,7 +287,7 @@ export default function MotionTab({ projectId }: { projectId?: string }) {
   const editSec = toSend.reduce((s, v) => s + Math.ceil(Math.min(v.dur || 0, MAX_SEC)), 0);
   const editCost = rate !== null && editSec > 0 ? toSend.reduce((s, v) => s + perVideo(Math.ceil(Math.min(v.dur || 0, MAX_SEC))), 0) : null;
   // Gabung video: on only with 2+ videos in Edit Video; the joined length must stay within Motion's 3 minutes
-  const mergeOn = merge && mode === "edit" && toSend.length >= 2;
+  const mergeOn = merge && mode === "edit" && toSend.length >= 2 && !tiru;
   const mergeTotal = toSend.reduce((s, v) => s + (v.dur || 0), 0);
   const mergeTooLong = mergeOn && mergeTotal > MAX_SEC + 1;
   const mmss = (s: number) => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, "0")}`;
@@ -484,6 +509,56 @@ export default function MotionTab({ projectId }: { projectId?: string }) {
     else setNotice("📝 Skrip & caption sedang dijana. Bila kad History bertukar border kuning, tekan \"Semak skrip\", betulkan jika perlu, kemudian \"Jana Video\".");
   }
 
+  // "🎯 Tiru Gaya": every video its own job (like submitEdit) on /api/motion/tiru. A reference nobody used yet is read
+  // by the FIRST video's job; the others start after it so they wait for that reading instead of repeating it.
+  async function submitTiru() {
+    setError(null);
+    setNotice(null);
+    const batch = videos.filter((v) => !v.sending);
+    const link = tiruLink.trim();
+    if (!link) return setError("Tampal link video TikTok yang nak ditiru.");
+    if (batch.length === 0) return setError("Pilih sekurang-kurangnya satu video anda.");
+    const settings = { link, product: editProduct.replace(/\s+/g, " ").trim() || undefined, prompt: tiruNote.trim() || undefined, captions, sfx, project_id: projectId, resolution, jumpcut };
+    const keys = new Set(batch.map((v) => v.key));
+    setVideos((cur) => cur.map((v) => (keys.has(v.key) ? { ...v, sending: true, error: null, pct: v.uploadedUrl ? 100 : v.pct ?? null } : v)));
+    setNotice(`🎯 ${batch.length} video dihantar untuk Tiru Gaya.`);
+    const failed: string[] = [];
+    let noCredit = false;
+    let cachedNow = tiruInfo?.link === link ? tiruInfo.cached : false;
+    const sendOne = async (v: VideoPick) => {
+      try {
+        if (noCredit) throw new Error("Kredit tidak mencukupi.");
+        const url = v.uploadedUrl || (await startUpload(v));
+        patchVideo(v.key, { uploadedUrl: url, pct: 100 });
+        const r = await fetch("/api/motion/tiru", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ...settings, video_url: url, duration_sec: v.dur }),
+        });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok || !d?.ok) {
+          if (r.status === 402) noCredit = true;
+          throw new Error(d?.error || "Gagal hantar");
+        }
+        if (d?.ref?.cached) cachedNow = true;
+        removeVideo(v.key);
+        window.dispatchEvent(new CustomEvent("history:refresh"));
+      } catch (e: any) {
+        patchVideo(v.key, { sending: false, error: e?.message || "Gagal" });
+        failed.push(`${v.file.name}: ${e?.message || "gagal"}`);
+        if (String(e?.message || "").startsWith("Kredit")) noCredit = true;
+      }
+    };
+    await sendOne(batch[0]);
+    await Promise.all(batch.slice(1).map(sendOne));
+    window.dispatchEvent(new CustomEvent("history:refresh"));
+    if (failed.length) setError(failed.join(" · "));
+    else setNotice(cachedNow
+      ? "🎯 Gaya video ini sudah dikenali — terus guna. Skrip & caption sedang dijana; bila kad History bertukar border kuning, tekan \"Semak skrip\", kemudian \"Jana Video\"."
+      : "🎯 Kali pertama link ini: AI sedang baca gaya video rujukan (sekali sahaja — lepas ni semua orang guna terus) sambil jana skrip anda. Biasanya 3–6 minit; bila kad History bertukar border kuning, tekan \"Semak skrip\", kemudian \"Jana Video\".");
+    if (!failed.length) setTiruInfo((cur) => (cur && cur.link === link ? { ...cur, cached: true } : cur));
+  }
+
   // "🔗 Gabung jadi 1 video": every picked video uploads (the same uploads as always), Modal joins them in the order
   // shown into ONE video, and that one is sent to /api/motion/edit like a single upload — the same settings as
   // submitEdit (kept separate on purpose: the usual flow is never touched by this option)
@@ -580,9 +655,10 @@ export default function MotionTab({ projectId }: { projectId?: string }) {
   const presets = mode === "ad" ? MOTION_AD_PRESETS : MOTION_EDIT_PRESETS;
 
   const lookSwitch = (
-    <div className="grid grid-cols-2 gap-2 mb-4">
+    <div className="grid grid-cols-3 gap-2 mb-4">
       <Chip active={look === "default"} onClick={() => setLook("default")}><Wand2 className="inline w-3.5 h-3.5 mr-1" />Default</Chip>
       <Chip active={custom} onClick={openCustom}><Sparkles className="inline w-3.5 h-3.5 mr-1" />Custom Style</Chip>
+      <Chip active={tiru} onClick={() => { setMode("edit"); setLook("tiru"); }}><Target className="inline w-3.5 h-3.5 mr-1" />Tiru Gaya</Chip>
     </div>
   );
   const header = (
@@ -597,7 +673,10 @@ export default function MotionTab({ projectId }: { projectId?: string }) {
       <div className="rounded-2xl p-5 border" style={{ background: `linear-gradient(135deg, ${THEME.faint}, transparent)`, borderColor: THEME.soft }}>
         {header}
         <p className="text-xs text-[var(--color-text-secondary)] mb-4">
-          {custom ? (
+          {tiru ? (
+            <>🎯 Tiru Gaya — tampal link video TikTok yang anda suka, upload video anda sendiri. AI tiru gaya edit video itu sebijik:
+              latar, warna, font, tajuk, senarai, kad follow &amp; caption — tapi dengan video &amp; kata-kata anda. Skrip dulu untuk disemak, kemudian jana video.</>
+          ) : custom ? (
             <>Custom Style — pilih satu daripada 40 style. Master director (Sonnet 5.5) edit video anda ikut style itu: warna, font, caption, skrin grafik,
               kamera &amp; bunyi. Skrip &amp; caption dulu untuk disemak, kemudian jana video.</>
           ) : (
@@ -607,7 +686,7 @@ export default function MotionTab({ projectId }: { projectId?: string }) {
         </p>
         {lookSwitch}
 
-        {adAllowed && !custom && (
+        {adAllowed && !custom && !tiru && (
           <div className="grid grid-cols-2 gap-2 mb-5">
             <Chip active={mode === "edit"} onClick={() => setMode("edit")}><Scissors className="inline w-3.5 h-3.5 mr-1" />Edit Video</Chip>
             <Chip active={mode === "ad"} onClick={() => setMode("ad")}><Sparkles className="inline w-3.5 h-3.5 mr-1" />Buat Iklan</Chip>
@@ -617,6 +696,33 @@ export default function MotionTab({ projectId }: { projectId?: string }) {
 
         {mode === "edit" ? (
           <div className="space-y-4">
+            {tiru && (
+              <div className="rounded-xl p-3 space-y-2" style={{ background: THEME.faint, border: `1px solid ${THEME.soft}` }}>
+                <label className={label} style={{ marginBottom: 0 }}>Link video TikTok untuk ditiru *</label>
+                <input className={inputCls} style={inputStyle} value={tiruLink} maxLength={400}
+                  onChange={(e) => { setTiruLink(e.target.value); setTiruErr(null); }}
+                  onBlur={() => void checkTiru(tiruLink)}
+                  onPaste={(e) => { const t = e.clipboardData.getData("text"); if (t) setTimeout(() => void checkTiru(t), 0); }}
+                  placeholder="https://www.tiktok.com/@nama/video/…  atau link share vt.tiktok.com/…" />
+                {tiruChecking ? (
+                  <p className="text-[11px] font-bold inline-flex items-center gap-1" style={{ color: THEME.primary }}><Loader2 className="w-3 h-3 animate-spin" /> Menyemak link…</p>
+                ) : tiruErr ? (
+                  <p className="text-[11px] font-bold text-red-400">{tiruErr}</p>
+                ) : tiruInfo && tiruInfo.link === tiruLink.trim() ? (
+                  <p className="text-[11px] font-bold leading-snug" style={{ color: tiruInfo.cached ? "#16a34a" : "var(--color-text-primary)" }}>
+                    {tiruInfo.cached
+                      ? `✅ Gaya ini sudah dikenali${tiruInfo.look ? ` (“${tiruInfo.look}”)` : ""}${tiruInfo.author ? ` · @${tiruInfo.author}` : ""} — terus guna, tiada proses semula.`
+                      : "🆕 Link baharu — AI akan baca gaya video ini sekali sahaja (beberapa minit tambahan), lepas tu semua orang guna terus."}
+                  </p>
+                ) : (
+                  <p className="text-[11px] text-[var(--color-text-muted)] leading-snug">Paling sesuai: video bercakap ke kamera (talking head) dengan tajuk, senarai &amp; caption. Video rujukan maks 3 minit.</p>
+                )}
+                <label className={label} style={{ marginBottom: 0, marginTop: 8 }}>Arahan / ubah suai (pilihan)</label>
+                <textarea className={`${inputCls} resize-y`} style={inputStyle} rows={2} maxLength={600} value={tiruNote} onChange={(e) => setTiruNote(e.target.value)}
+                  placeholder="cth. Tukar warna hijau ke merah · Guna tema biru gelap · Tajuk pertama: 'JANGAN SKIP!'" />
+                <p className="text-[10px] text-[var(--color-text-muted)] leading-snug">Kosongkan = tiru 100% sebijik. Tulis apa yang nak diubah sahaja — yang lain kekal macam video rujukan.</p>
+              </div>
+            )}
             <div>
               <label className={label}>
                 {custom ? "Video anda (pilihan — tanpa video, tulis Story Description)" : "Video anda *"} (sehingga {MAX_VIDEOS} video · maks 3 minit · 300MB setiap satu)
@@ -674,7 +780,7 @@ export default function MotionTab({ projectId }: { projectId?: string }) {
                 )}
               </div>
             </div>
-            {toSend.length >= 2 && (
+            {toSend.length >= 2 && !tiru && (
               <div className="rounded-xl p-3 space-y-2" style={{ background: THEME.faint, border: `1px solid ${THEME.soft}` }}>
                 <label className={label} style={{ marginBottom: 0 }}>Banyak video</label>
                 <div className="grid grid-cols-2 gap-2">
@@ -714,7 +820,7 @@ export default function MotionTab({ projectId }: { projectId?: string }) {
                 )}
               </div>
             )}
-            {custom ? (
+            {tiru ? null : custom ? (
               <MotionStylePanel locks={styleLocks} setLocks={setStyleLocks} note={editPrompt} setNote={setEditPrompt} hideNote accent={accent} setAccent={setAccent}
                 captions={captions} setCaptions={setCaptions} sfx={sfx} setSfx={setSfx} />
             ) : editAuto ? (
@@ -739,10 +845,11 @@ export default function MotionTab({ projectId }: { projectId?: string }) {
               </>
             )}
             <div>
-              <label className={label}>Nama produk *</label>
+              <label className={label}>{tiru ? "Nama produk (pilihan)" : "Nama produk *"}</label>
               <input className={inputCls} style={inputStyle} value={editProduct} maxLength={80} onChange={(e) => setEditProduct(e.target.value)} placeholder="cth. Kopi Pening" />
               <p className="text-[10px] text-[var(--color-text-muted)] mt-1">Tulis ejaan yang betul — AI guna untuk caption &amp; skrip.</p>
             </div>
+            {!tiru && (<>
             <div>
               <label className={label}>CTA penutup</label>
               <div className="flex flex-wrap gap-2">
@@ -767,6 +874,7 @@ export default function MotionTab({ projectId }: { projectId?: string }) {
                 Wajib — gambar produk anda sendiri (kotak, produk, cara guna). Gambar kotak / produk dalam video diambil dari sini sahaja, tiada gambar jenama lain. Gambar umum (cth. tampal di bahu) auto cari Google tanpa jenama.
               </p>
             </div>
+            </>)}
             {/* Jump cut, B-roll and fact cards are always on (no toggles shown). */}
           </div>
         ) : (
@@ -860,7 +968,7 @@ export default function MotionTab({ projectId }: { projectId?: string }) {
         )}
 
         {/* shared style controls: Buat Iklan; Edit Video shows caption on / off under AI Auto (the manual panel has its own) */}
-        {(mode === "ad" || autoOn) && (
+        {(mode === "ad" || autoOn || tiru) && (
         <div className="mt-5 pt-4 border-t space-y-3" style={{ borderColor: "var(--color-border)" }}>
           {mode === "ad" && (
           <div>
@@ -882,8 +990,8 @@ export default function MotionTab({ projectId }: { projectId?: string }) {
             </div>
           </div>
           )}
-          {autoOn && (
-            // AI Auto: the client only says captions on / off — AI picks their style & place
+          {(autoOn || tiru) && (
+            // AI Auto / Tiru Gaya: the client only says captions on / off — the AI (or the reference) picks their style & place
             <div className="flex flex-wrap gap-2 items-center">
               <Toggle on={captions} onChange={setCaptions}>Caption</Toggle>
             </div>
@@ -933,8 +1041,9 @@ export default function MotionTab({ projectId }: { projectId?: string }) {
             type="button"
             disabled={mode === "ad" ? submitting || imgBusy : storyOnly ? submitting || editImgBusy || story.trim().length === 0
               // (while joining, the clips are "sending" — out of toSend — so `merging` holds the button on its own)
+              : tiru ? toSend.length === 0 || !tiruLink.trim()
               : merging ? true : mergeOn ? mergeTooLong || editImgBusy : toSend.length === 0 || editImgBusy}
-            onClick={mode === "ad" ? submitAd : storyOnly ? submitStory : mergeOn ? submitMerged : submitEdit}
+            onClick={mode === "ad" ? submitAd : storyOnly ? submitStory : tiru ? submitTiru : mergeOn ? submitMerged : submitEdit}
             className="px-5 py-3 rounded-xl text-sm font-extrabold text-white disabled:opacity-50 inline-flex items-center gap-2"
             style={{ background: THEME.gradient, boxShadow: `0 6px 18px ${THEME.soft}` }}
           >
@@ -943,6 +1052,8 @@ export default function MotionTab({ projectId }: { projectId?: string }) {
               ? submitting ? "Menghantar…" : variations > 1 ? `Jana ${variations} Iklan` : "Jana Iklan"
               : storyOnly
                 ? submitting ? "Menghantar…" : "Jana Video daripada Cerita"
+                : tiru
+                  ? toSend.length > 1 ? `🎯 Tiru Gaya (${toSend.length} video)` : "🎯 Tiru Gaya & Jana Skrip"
                 : merging
                   ? "Menggabung video…"
                   : mergeOn

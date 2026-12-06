@@ -8,6 +8,7 @@ import { startCustomEdit } from "@/lib/motion-custom";
 import { priceFor, refundReserved, reserveCredit } from "@/lib/deduct";
 import { isTabAllowedForUser } from "@/lib/partner-tab-gate";
 import { styleEnergy } from "@/lib/motion-styles";
+import { refStart } from "@/lib/motion-refstyle";
 
 // POST /api/motion/resubmit { id, product } — in-place re-render of a finished
 // Edit Video job. The SAME History card turns back into a live placeholder and
@@ -46,7 +47,9 @@ export async function POST(req: Request) {
   // The product name (its correct spelling) is required — the director, the
   // caption fixer and the transcriber all lean on it.
   const product = String(b?.product ?? oldInput.product ?? "").replace(/\s+/g, " ").trim().slice(0, 80);
-  if (!product) return NextResponse.json({ error: "Sila isi nama produk dulu." }, { status: 400 });
+  // "🎯 Tiru Gaya": no product needed (the reference's design is the edit)
+  const tiru = !!oldInput.ref?.id;
+  if (!product && !tiru) return NextResponse.json({ error: "Sila isi nama produk dulu." }, { status: 400 });
   // Product photos (1–5): the ones sent from the Resubmit box (old ones whose
   // file is gone were dropped there and new ones uploaded / taped).
   const productImages = (Array.isArray(b?.product_images) ? b.product_images : oldInput.productImages ?? [])
@@ -55,10 +58,10 @@ export async function POST(req: Request) {
     .slice(0, 5);
   // a Custom Style footage card keeps its engine (its product photos are optional: the VGC brief carries the look)
   const isCustom = oldInput.engine === "custom";
-  if (!productImages.length && !isCustom) return NextResponse.json({ error: "Upload sekurang-kurangnya 1 gambar produk." }, { status: 400 });
+  if (!productImages.length && !isCustom && !tiru) return NextResponse.json({ error: "Upload sekurang-kurangnya 1 gambar produk." }, { status: 400 });
   // the engine can be switched at resubmit (Laju <-> Padat); default: the job's own (Padat only where allowed)
-  const engine = isCustom ? "custom" : await allowedEngine(b?.engine === undefined ? oldInput.engine : b.engine, user.id);
-  const input: EditInput = { ...oldInput, product, productImages, engine };
+  const engine = isCustom ? "custom" : tiru ? "laju" : await allowedEngine(b?.engine === undefined ? oldInput.engine : b.engine, user.id);
+  const input: EditInput = { ...oldInput, product: product || undefined, productImages, engine };
   // AI Auto: a new generation of the same video takes the user's next style after the one it had
   if (input.auto && !input.locks && engine === "laju") {
     const st = await followingStyle(row.user_id, oldInput.autoStyleId).catch(() => null);
@@ -92,6 +95,9 @@ export async function POST(req: Request) {
   void _g; void _p; void _r; void _q; void _t; void _e; void _d; void _rv; void _ra; void _rs; void _pm; void _pd;
   const planToken = newPlanToken();
   const n = done + 1;
+  // Tiru Gaya: its reference (already in the shared cache once a script exists; else read again at step 1)
+  const refPart = tiru ? await refStart(oldInput.ref!, siteUrl()) : null;
+  if (refPart && !refPart.ok) return NextResponse.json({ error: refPart.error }, { status: 400 });
   if (estimate > 0 && !(await reserveCredit(row.user_id, "motion", estimate, id))) {
     return NextResponse.json(
       { error: `Kredit tidak mencukupi — perlu RM${estimate.toFixed(2)} untuk render semula.`, needed: estimate },
@@ -165,6 +171,7 @@ export async function POST(req: Request) {
       auto: !!input.auto,
       captions: input.captions,
       ...(fromScript ? { phase: "render", draft: script, out_suffix: `-r${n}` } : { phase: "draft" }),
+      ...(refPart?.ok ? { ref: refPart.payload, renderer: "hyperframes" } : {}),
     });
   if (!start.ok) {
     // restore the card exactly as it was

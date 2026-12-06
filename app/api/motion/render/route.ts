@@ -139,6 +139,8 @@ export async function POST(req: Request) {
       max_sec: MOTION_EDIT_MAX_SEC,
       auto: !!input.auto,
       captions: input.captions,
+      // "🎯 Tiru Gaya": the reference was read at step 1 (shared cache) — MotionRef exists on HyperFrames only
+      ...(input.ref?.id ? { ref: { id: input.ref.id, url: input.ref.url, cached: true }, renderer: "hyperframes" } : {}),
       // a resubmitted job renders to its own file name ("-r1"…)
       ...(suffix ? { out_suffix: suffix } : {}),
     });

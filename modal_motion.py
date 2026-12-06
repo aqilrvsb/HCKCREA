@@ -124,7 +124,9 @@ hf_render_image = (
     )
     .pip_install("yt-dlp[default]", "yt-dlp-ejs")
     .env({"HYPERFRAMES_NO_TELEMETRY": "1", "DO_NOT_TRACK": "1", "HYPERFRAMES_SKIP_SKILLS": "1"})
-    .add_local_dir("motion-hf", HF_DIR, copy=True, ignore=["node_modules", "dist"])
+    # "🎯 Tiru Gaya": the RefDoc types / cleaner the MotionRef composition shares with the web app
+    .add_local_file("lib/motion-ref.ts", "/app/lib/motion-ref.ts", copy=True)
+    .add_local_dir("motion-hf", HF_DIR, copy=True, ignore=["node_modules", "dist", "dev"])
     .run_commands(
         f"cd {HF_DIR} && PATH={NODE22}/bin:$PATH PUPPETEER_SKIP_DOWNLOAD=true npm ci --no-audit --no-fund",
         f"cd {HF_DIR} && PATH={NODE22}/bin:$PATH node build/bundle.mjs && ls -la dist",
@@ -2557,9 +2559,181 @@ def _matte_plan(direction: dict, words: list, dur: float, fps: int = 30) -> list
     return out
 
 
+# ── "🎯 Tiru Gaya": a reference video's style over the client's video ─────────────────────────────────────────────
+# The reference is read ONCE (any client's first job with that TikTok video): here its frames, words, faces and head line
+# are measured, then /api/motion/refstyle (Vercel) has the vision model transcribe its edit into a RefDoc and saves it
+# in the shared cache (B2 refstyle/v1/<id>.json). Every later job with the same video skips all of this.
+def _ref_frames(vid: Path, dur: float, rd: Path, b2dir: str) -> dict:
+    """Contact sheets (12 frames each, stamped with their time) + the key frames where the picture changes most —
+    uploaded under b2dir for the vision pass."""
+    import numpy as np
+    from PIL import Image, ImageDraw
+    step = 0.5 if dur <= 48 else max(1.0, round(dur / 96, 1))
+    fdir = rd / "frames"
+    fdir.mkdir(parents=True, exist_ok=True)
+    _run(["ffmpeg", "-v", "error", "-y", "-i", str(vid), "-vf", f"fps={1 / step:.4f},scale=300:533", "-q:v", "3", str(fdir / "%04d.jpg")], "ref frames", 300)
+    files = sorted(fdir.glob("*.jpg"))[:120]
+    sheets, cols, per = [], 4, 12
+    for k in range(0, len(files), per):
+        part = files[k:k + per]
+        rows = (len(part) + cols - 1) // cols
+        sh = Image.new("RGB", (cols * 300, rows * 533), "white")
+        for i, f in enumerate(part):
+            im = Image.open(f).convert("RGB")
+            dr = ImageDraw.Draw(im)
+            dr.rectangle([0, 0, 64, 22], fill="white")
+            dr.text((4, 5), f"{(k + i) * step:.1f}s", fill="red")
+            sh.paste(im, ((i % cols) * 300, (i // cols) * 533))
+        out = rd / f"sheet_{k // per}.jpg"
+        sh.save(out, quality=86)
+        sheets.append({"url": _upload_b2(out, f"{b2dir}/sheet_{k // per}.jpg", "image/jpeg"), "t0": round(k * step, 2), "step": step, "n": len(part), "cols": cols})
+    # key frames: the biggest picture changes (a new title / card / section), ≥ 2.5 s apart, plus the opening
+    small = [np.asarray(Image.open(f).convert("L").resize((45, 80)), dtype=np.float32) for f in files]
+    diff = [0.0] + [float(np.abs(small[i] - small[i - 1]).mean()) for i in range(1, len(small))]
+    picks = [min(1, len(files) - 1)]
+    for i in sorted(range(len(diff)), key=lambda i: -diff[i]):
+        if len(picks) >= 7:
+            break
+        # a frame after the change has settled (the element fully in)
+        j = min(len(files) - 1, i + 1)
+        if all(abs(j - q) * step >= 2.5 for q in picks):
+            picks.append(j)
+    keys = []
+    for n, j in enumerate(sorted(picks)):
+        t = round(j * step, 2)
+        out = rd / f"key_{n}.jpg"
+        _run(["ffmpeg", "-v", "error", "-y", "-ss", f"{t:.2f}", "-i", str(vid), "-frames:v", "1", "-vf", "scale=720:1280", "-q:v", "3", str(out)], "ref key", 60)
+        keys.append({"url": _upload_b2(out, f"{b2dir}/key_{n}.jpg", "image/jpeg"), "t": t})
+    return {"sheets": sheets, "keys": keys}
+
+
+def _ref_analyze(p: dict, d: Path) -> dict:
+    """Read the reference (p["ref"]: id, video = our copy on B2) and have Vercel turn it into the shared RefDoc."""
+    import requests
+    ref = p.get("ref") or {}
+    rid = re.sub(r"[^0-9]", "", str(ref.get("id") or ""))[:22]
+    if not rid or not ref.get("video") or not ref.get("analyze_url"):
+        raise RuntimeError("rujukan tidak lengkap")
+    rd = d / "ref"
+    rd.mkdir(parents=True, exist_ok=True)
+    src = _download(str(ref["video"]), rd / "src_video")
+    info = _probe(src)
+    vid = _normalise(src, rd / "video.mp4", info, 180.0, None)
+    dur = _probe(vid)["duration"] or info["duration"]
+    words = _transcribe(src, None, vad=True, keep_fillers=False) if info.get("audio") else []
+    words = [{"w": w["w"], "t": round(float(w["t"]), 3), "e": round(float(w.get("e") or w["t"] + 0.3), 3)} for w in words if w["t"] < dur]
+    try:
+        faces = _faces(vid)
+    except Exception as e:  # noqa: BLE001
+        print("ref faces failed:", str(e)[:200], flush=True)
+        faces = []
+    samples = max(1, int(dur * 4))
+    person = len(faces) >= 0.3 * samples
+    face = None
+    if person:
+        med = lambda k: float(sorted(f[k] for f in faces)[len(faces) // 2])  # noqa: E731
+        fx, fy, fw, fh = med("x"), med("y"), med("w"), med("h")
+        face = {"cx": round(fx + fw / 2, 4), "cy": round(fy + fh / 2, 4), "h": round(fh, 4)}
+        # the head line (hair / hijab top): the matte on two short windows
+        try:
+            JOBS.commit()
+            total = int(dur * 30)
+            wins = [[int(total * a), min(total, int(total * a) + 24)] for a in (0.3, 0.65)]
+            tops = [r.get("top") for r in matte_windows.remote(f"{d.name}/ref", wins) if isinstance(r, dict) and isinstance(r.get("top"), int)]
+            if tops:
+                face["top"] = round(sorted(tops)[len(tops) // 2] / 1920, 4)
+        except Exception as e:  # noqa: BLE001
+            print("ref head line failed:", str(e)[:200], flush=True)
+    frames = _ref_frames(vid, dur, rd, f"refstyle/v1/{rid}")
+    body = {"history_id": p["history_id"], "token": p["plan_token"], "ref": {
+        "id": rid, "url": ref.get("url") or "", "author": ref.get("author") or "", "desc": ref.get("desc") or "",
+        "dur": round(dur, 3), "words": words, "person": person, **({"face": face} if face else {}), "frames": frames}}
+    for attempt in range(2):
+        try:
+            r = requests.post(str(ref["analyze_url"]), json=body, timeout=295)
+            j = r.json()
+            if r.ok and j.get("ok"):
+                return {"ok": True, "els": j.get("els"), "sec": j.get("sec")}
+            print("ref analysis rejected:", str(j)[:300], flush=True)
+        except Exception as e:  # noqa: BLE001
+            print("ref analysis call failed:", str(e)[:200], flush=True)
+    raise RuntimeError("Gagal membaca gaya video rujukan — kredit dipulangkan. Sila cuba lagi.")
+
+
+def _ref_wait(cache_url: str, limit: float = 720.0) -> bool:
+    """Wait (≤ limit s) for another job's reading of the same reference to land in the shared cache."""
+    import requests
+    if not cache_url.startswith("https://"):
+        return False
+    end = time.time() + limit
+    while time.time() < end:
+        try:
+            if requests.get(f"{cache_url}?t={int(time.time())}", timeout=15).ok:
+                return True
+        except Exception:  # noqa: BLE001
+            pass
+        time.sleep(10)
+    return False
+
+
+def _face_avatar(vid: Path, faces: list, out: Path, dur: float) -> Path:
+    """The speaker's face as a square still (follow / comment cards): a typical-size face from the middle of the video."""
+    mid = [f for f in faces if 0.2 * dur <= float(f.get("t", 0)) <= 0.8 * dur] or faces
+    if not mid:
+        raise RuntimeError("no face")
+    hs = sorted(float(f["h"]) for f in mid)
+    f = min(mid, key=lambda x: abs(float(x["h"]) - hs[len(hs) // 2]))
+    s = int(min(1080, f["w"] * 1080 * 1.6))
+    x = int(max(0, min(1080 - s, (f["x"] + f["w"] / 2) * 1080 - s / 2)))
+    y = int(max(0, min(1920 - s, (f["y"] + f["h"] / 2) * 1920 - s * 0.55)))
+    _run(["ffmpeg", "-v", "error", "-y", "-ss", f"{float(f['t']):.2f}", "-i", str(vid), "-frames:v", "1",
+          "-vf", f"crop={s}:{s}:{x}:{y},scale=256:256", "-q:v", "3", str(out)], "avatar", 60)
+    return out
+
+
+def _tiru_finish(p: dict, d: Path, srv: _Serve, st: dict) -> dict:
+    """Render the client's RefDoc (plan["ref"]) with MotionRef: the speaker cut out over the whole length (10-s windows
+    side by side), their face as the cards' avatar. No B-roll / stickers / music: the reference's design is the edit."""
+    vid, dur, words, faces = Path(st["vid"]), float(st["dur"]), st["words"], st.get("faces") or []
+    plan = st["plan"]
+    total = int(math.floor(dur * 30))
+    _progress("cutout", 40)
+    cutouts = []
+    try:
+        JOBS.commit()
+        wins = [[a, min(total, a + 300)] for a in range(0, total, 300)]
+        for k, (res, w) in enumerate(zip(matte_windows.map([d.name] * len(wins), [[w] for w in wins], return_exceptions=True), wins)):
+            r0 = res[0] if isinstance(res, list) and res and isinstance(res[0], dict) else {}
+            blob = r0.get("webm") or b""
+            if len(blob) > 2000:
+                fp = d / f"cut_{k}.webm"
+                fp.write_bytes(blob)
+                cutouts.append({"src": srv.url(fp), "s": round(w[0] / 30, 4), "e": round(w[1] / 30, 4),
+                                **({"top": r0["top"]} if isinstance(r0.get("top"), int) else {})})
+            else:
+                print(f"tiru matte window {k} failed:", str(res)[:200], flush=True)
+    except Exception as e:  # noqa: BLE001
+        print("tiru matte failed:", str(e)[:300], flush=True)
+    avatar = None
+    try:
+        avatar = srv.url(_face_avatar(vid, faces, d / "avatar.jpg", dur))
+    except Exception as e:  # noqa: BLE001
+        print("avatar failed:", str(e)[:200], flush=True)
+    props = {"fps": 30, "durationInFrames": total, "video": srv.url(vid), "words": words, "faces": faces, "cutouts": cutouts,
+             "doc": plan["ref"], **({"avatar": avatar} if avatar else {}), "sfx": bool(p.get("sfx", True))}
+    out = d / "out.mp4"
+    _progress("render", 50)
+    rinfo = _render("MotionRef", props, d, out, _scale_for(p), 50, 92, p)
+    return {"out": out, "duration": dur, "poster_at": min(1.5, dur / 3),
+            "debug": {"tiru": True, "words": len(words), "faces": len(faces), "cutouts": len(cutouts),
+                      "els": len(plan["ref"].get("els") or []), "render": rinfo}}
+
+
 def _edit_finish(p: dict, d: Path, srv: _Serve, st: dict) -> dict:
     """B-roll / stickers → guideline report → music → QA → render, from a
     prepared state (from _edit_direct, or an older draft that already had its plan)."""
+    if isinstance((st.get("plan") or {}).get("ref"), dict):
+        return _tiru_finish(p, d, srv, st)
     vid, dur, words, faces = Path(st["vid"]), float(st["dur"]), st["words"], st.get("faces") or []
     cut_marks, plan, plan_fallback, fixed = st.get("cut_marks") or [], st["plan"], bool(st.get("plan_fallback")), int(st.get("fixed") or 0)
     style, music_on, hook_sfx, guard = st.get("style") or "gempak", bool(st.get("music_on")), st.get("hook_sfx"), bool(st.get("guard"))
@@ -2916,7 +3090,27 @@ def run_job(payload: dict) -> dict:
                 except Exception as e:  # noqa: BLE001
                     print("watermark failed:", str(e)[:300], flush=True)
         elif flow != "ad" and phase == "draft":
+            # "🎯 Tiru Gaya" with a reference nobody has used yet: it is read beside the client's script
+            ref_box, ref_thread = {}, None
+            if isinstance(payload.get("ref"), dict) and not payload["ref"].get("cached"):
+                def _ra():
+                    try:
+                        # another job is reading the same reference: its result, else read it here
+                        if payload["ref"].get("wait") and _ref_wait(str(payload["ref"].get("cache_url") or "")):
+                            ref_box["res"] = {"ok": True, "waited": True}
+                            return
+                        ref_box["res"] = _ref_analyze(payload, d)
+                    except Exception as e:  # noqa: BLE001
+                        ref_box["err"] = str(e)[:400]
+                ref_thread = threading.Thread(target=_ra, daemon=True)
+                ref_thread.start()
             st = _edit_script(payload, d, srv)
+            if ref_thread:
+                _progress("reference", 90)
+                ref_thread.join(timeout=1500)
+                if "res" not in ref_box:
+                    raise RuntimeError(ref_box.get("err") or "Gagal membaca gaya video rujukan — kredit dipulangkan.")
+                st["ref_read"] = ref_box["res"]
             st.pop("_src", None)
             st.pop("_info", None)
             _progress("review", 100)

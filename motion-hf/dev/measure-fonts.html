@@ -1,0 +1,25 @@
+<!doctype html><html><head><meta charset="utf-8"><style>
+@font-face{font-family:'MInstrument';font-style:normal;font-weight:400;src:url(../fonts/InstrumentSerif-latin.woff2)}
+@font-face{font-family:'MInstrumentI';font-style:normal;font-weight:400;src:url(../fonts/InstrumentSerifItalic-latin.woff2)}
+@font-face{font-family:'MPlayfairI7';font-style:normal;font-weight:700;src:url(../fonts/PlayfairDisplayItalic700-latin.woff2)}
+@font-face{font-family:'MPlayfairI5';font-style:normal;font-weight:500;src:url(../fonts/PlayfairDisplayItalic-latin.woff2)}
+@font-face{font-family:'MDMSerif';font-style:normal;font-weight:400;src:url(../fonts/DMSerifDisplay-latin.woff2)}
+@font-face{font-family:'MDMSerifI';font-style:normal;font-weight:400;src:url(../fonts/DMSerifDisplayItalic-latin.woff2)}
+@font-face{font-family:'MCaveat';font-style:normal;font-weight:700;src:url(../fonts/Caveat700-latin.woff2)}
+@font-face{font-family:'MOswald';font-style:normal;font-weight:600;src:url(../fonts/Oswald600-latin.woff2)}
+@font-face{font-family:'MMono5';font-style:normal;font-weight:500;src:url(../fonts/JetBrainsMono500-latin.woff2)}
+</style></head><body><script>
+window.measure = async () => {
+  const faces = [['instrument serif|400','MInstrument',400],['instrument serif italic|400','MInstrumentI',400],['playfair display italic|700','MPlayfairI7',700],['playfair display italic|500','MPlayfairI5',500],['dm serif display|400','MDMSerif',400],['dm serif display italic|400','MDMSerifI',400],['caveat|700','MCaveat',700],['oswald|600','MOswald',600],['jetbrains mono|500','MMono5',500]];
+  const out = {};
+  const c = document.createElement('canvas').getContext('2d');
+  for (const [key, fam, w] of faces) {
+    await document.fonts.load(`${w} 100px '${fam}'`);
+    c.font = `${w} 100px '${fam}'`;
+    const row = [];
+    for (let i = 32; i < 127; i++) row.push(Math.round(c.measureText(String.fromCharCode(i)).width * 10) / 10);
+    out[key] = { ok: document.fonts.check(`${w} 100px '${fam}'`), row };
+  }
+  return out;
+};
+</script></body></html>

@@ -201,6 +201,9 @@ export type EditInput = {
   /** engine "custom": the client's Custom Style prompt + materials, built after the script is approved */
   custom?: { prompt: string; title: string; stepId: string; materials: { url: string; name: string }[] };
   engine?: MotionEngine;
+  /** "🎯 Tiru Gaya": the TikTok video whose style this edit copies (its analysis is shared by every client —
+   *  lib/motion-refstyle.ts); rendered with MotionRef on HyperFrames */
+  ref?: { id: string; url: string; author?: string };
   /** CLIPPER: a clip of a long video. mode "captions" = the clip with captions + its hook (no AI edit plan);
    *  "auto" / "style" = the full AI edit (AI Auto, or one of the 40 styles via locks.styleId). */
   clip?: {
