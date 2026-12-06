@@ -59,6 +59,47 @@ def _preload_models():
     urllib.request.urlretrieve(FACE_MODEL_URL, FACE_MODEL)
 
 
+# ── "🎯 Tiru Gaya": the type in a reference, MEASURED (Tesseract word boxes + matching against the renderer's fonts) ──
+# key, Google family, weight, italic — every face the MotionRef composition can draw (lib/motion-ref.ts REF_FONTS)
+REF_FONT_VARIANTS = [
+    ("archivo", "Archivo Black", 400, 0), ("inter", "Inter", 900, 0), ("inter", "Inter", 700, 0),
+    ("montserrat", "Montserrat", 900, 0), ("poppins", "Poppins", 800, 0), ("anton", "Anton", 400, 0),
+    ("bebas", "Bebas Neue", 400, 0), ("oswald", "Oswald", 600, 0), ("instrument", "Instrument Serif", 400, 0),
+    ("instrument", "Instrument Serif", 400, 1), ("playfair", "Playfair Display", 800, 0),
+    ("playfair", "Playfair Display", 700, 1), ("playfair", "Playfair Display", 500, 1),
+    ("dmserif", "DM Serif Display", 400, 0), ("dmserif", "DM Serif Display", 400, 1), ("mono", "JetBrains Mono", 500, 0),
+    ("caveat", "Caveat", 700, 0), ("marker", "Permanent Marker", 400, 0), ("hand", "Patrick Hand", 400, 0),
+    ("fredoka", "Fredoka", 700, 0), ("bangers", "Bangers", 400, 0),
+]
+REF_FONT_DIR = "/ref-fonts"
+
+
+def _fetch_ref_fonts():
+    """Build step: one TrueType file per variant from Google Fonts (a non-browser client gets TTF), + index.json."""
+    import io
+    import re
+
+    import requests
+    from fontTools.ttLib import TTFont
+    os.makedirs(REF_FONT_DIR, exist_ok=True)
+    index = []
+    for key, fam, w, it in REF_FONT_VARIANTS:
+        css = requests.get(f"https://fonts.googleapis.com/css2?family={fam.replace(' ', '+')}:ital,wght@{it},{w}",
+                           timeout=60, headers={"User-Agent": "curl/8"}).text
+        blocks = re.findall(r"@font-face\s*\{([^}]*)\}", css)
+        pick = next((b for b in blocks if "U+0000-00FF" in b), blocks[-1] if blocks else "")
+        url = re.search(r"url\((https://[^)]+)\)", pick).group(1)
+        data = requests.get(url, timeout=60).content
+        f = TTFont(io.BytesIO(data))
+        f.flavor = None
+        name = f"{key}-{w}-{it}.ttf"
+        f.save(os.path.join(REF_FONT_DIR, name))
+        index.append({"key": key, "w": w, "i": it, "file": name, "var": "fvar" in f})
+    Path(REF_FONT_DIR, "index.json").write_text(json.dumps(index))
+    print("fonts:", len(index))
+
+
+
 render_image = (
     modal.Image.debian_slim(python_version="3.11")
     .apt_install(
@@ -133,6 +174,10 @@ hf_render_image = (
     )
     # CLIPPER: the virtual camera (static locks, eased re-centring, speaker cuts on diarized turns)
     .add_local_file("clipper-asd/camera.py", "/app/clipper-asd/camera.py", copy=True)
+    # "🎯 Tiru Gaya": Tesseract + the renderer's fonts as TrueType, to measure a reference's type
+    .apt_install("tesseract-ocr")
+    .pip_install("fonttools==4.55.0", "brotli==1.1.0")
+    .run_function(_fetch_ref_fonts)
 )
 
 
@@ -2563,6 +2608,142 @@ def _matte_plan(direction: dict, words: list, dur: float, fps: int = 30) -> list
 # The reference is read ONCE (any client's first job with that TikTok video): here its frames, words, faces and head line
 # are measured, then /api/motion/refstyle (Vercel) has the vision model transcribe its edit into a RefDoc and saves it
 # in the shared cache (B2 refstyle/v1/<id>.json). Every later job with the same video skips all of this.
+def _load_fonts():
+    from PIL import ImageFont
+    out = []
+    for v in json.loads(Path(REF_FONT_DIR, "index.json").read_text()):
+        path = os.path.join(REF_FONT_DIR, v["file"])
+
+        def mk(size, v=v, path=path):
+            f = ImageFont.truetype(path, size)
+            if v["var"]:
+                try:
+                    axes = f.get_variation_axes()
+                    f.set_variation_by_axes([v["w"] if str(a.get("name", b"")).lower().find("weight") >= 0 or a.get("minimum", 0) >= 100
+                                             else a.get("default", 0) for a in axes])
+                except Exception:  # noqa: BLE001
+                    pass
+            return f
+        out.append({**v, "mk": mk})
+    return out
+
+
+def _ink(gray):
+    """Text mask of a word crop: Otsu threshold, the polarity whose border is background."""
+    import numpy as np
+    g = gray.astype(np.float32)
+    hist, _ = np.histogram(g, 256, (0, 256))
+    tot, sum_all = g.size, float((np.arange(256) * hist).sum())
+    wb = sb = 0.0
+    best, th = -1.0, 128
+    for t in range(256):
+        wb += hist[t]
+        if wb == 0 or wb == tot:
+            continue
+        sb += t * hist[t]
+        mb, mf = sb / wb, (sum_all - sb) / (tot - wb)
+        between = wb * (tot - wb) * (mb - mf) ** 2
+        if between > best:
+            best, th = between, t
+    m = g > th
+    border = np.concatenate([m[0], m[-1], m[:, 0], m[:, -1]])
+    if border.mean() > 0.5:
+        m = ~m
+    return m
+
+
+def _trim(m):
+    import numpy as np
+    ys, xs = np.nonzero(m)
+    if not len(ys):
+        return None, None
+    return m[ys.min():ys.max() + 1, xs.min():xs.max() + 1], (int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1)
+
+
+def _render_mask(font, text):
+    import numpy as np
+    from PIL import Image, ImageDraw
+    l, t, r, b = font.getbbox(text)
+    im = Image.new("L", (r - l + 20, b - t + 20), 0)
+    ImageDraw.Draw(im).text((10 - l, 10 - t), text, fill=255, font=font)
+    m, _ = _trim(np.asarray(im) > 127)
+    return m
+
+
+def _match(mask, text, fonts, cache):
+    """Best font variant for one word's ink mask → (variant, score, size at which the ink height matches)."""
+    import numpy as np
+    from PIL import Image
+    H, W = mask.shape
+    best = None
+    for v in fonts:
+        k = (v["file"], text)
+        if k not in cache:
+            f = v["mk"](100)
+            cache[k] = _render_mask(f, text)
+        rm = cache[k]
+        if rm is None:
+            continue
+        rh, rw = rm.shape
+        d_ar = abs(np.log((W / H) / (rw / rh)))
+        rs = np.asarray(Image.fromarray((rm * 255).astype(np.uint8)).resize((W, H), Image.BILINEAR)) > 127
+        inter, union = np.logical_and(rs, mask).sum(), np.logical_or(rs, mask).sum()
+        iou = inter / union if union else 0.0
+        score = iou - 0.8 * d_ar
+        if best is None or score > best[1]:
+            best = (v, score, round(100 * H / rh))
+    return best
+
+
+def type_facts_img(img, fonts) -> list:
+    """Every word in a 1080×1920 frame: text, box, matched font / weight / italic, size px, text + background colour."""
+    import subprocess
+    import tempfile
+
+    import numpy as np
+    from PIL import Image, ImageOps
+    words = []
+    rgb = np.asarray(img.convert("RGB"))
+    gray_img = img.convert("L")
+    for inv in (False, True):
+        src = ImageOps.invert(gray_img) if inv else gray_img
+        with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tf:
+            src.save(tf.name)
+        tsv = subprocess.run(["tesseract", tf.name, "-", "--psm", "11", "tsv"], capture_output=True, text=True).stdout
+        for row in tsv.splitlines()[1:]:
+            c = row.split("\t")
+            if len(c) < 12 or not c[11].strip():
+                continue
+            conf, txt = float(c[10]), c[11].strip()
+            x, y, w, h = map(int, c[6:10])
+            if conf < 55 or h < 14 or not any(ch.isalnum() for ch in txt):
+                continue
+            if any(abs(x - o["x"]) < 6 and abs(y - o["y"]) < 6 for o in words):
+                continue
+            words.append({"text": txt, "x": x, "y": y, "w": w, "h": h, "conf": conf})
+    cache: dict = {}
+    out = []
+    for wd in words:
+        x0, y0 = max(0, wd["x"] - 3), max(0, wd["y"] - 3)
+        x1, y1 = min(rgb.shape[1], wd["x"] + wd["w"] + 3), min(rgb.shape[0], wd["y"] + wd["h"] + 3)
+        crop = rgb[y0:y1, x0:x1]
+        m = _ink(np.asarray(Image.fromarray(crop).convert("L")))
+        tm, box = _trim(m)
+        if tm is None or tm.shape[0] < 10:
+            continue
+        best = _match(tm, wd["text"], fonts, cache)
+        if not best:
+            continue
+        v, score, size = best
+        fg = np.median(crop[m], axis=0) if m.any() else np.array([0, 0, 0])
+        bg = np.median(crop[~m], axis=0) if (~m).any() else np.array([255, 255, 255])
+        hexc = lambda a: "#%02X%02X%02X" % tuple(int(q) for q in a)  # noqa: E731
+        out.append({"text": wd["text"], "x": x0 + box[0], "y": y0 + box[1], "w": box[2] - box[0], "h": box[3] - box[1],
+                    "font": v["key"], "wt": v["w"], "i": v["i"], "size": size, "c": hexc(fg), "bg": hexc(bg),
+                    "score": round(float(score), 3), "conf": wd["conf"]})
+    return out
+
+
 def _ref_frames(vid: Path, dur: float, rd: Path, b2dir: str) -> dict:
     """Contact sheets (12 frames each, stamped with their time) + the key frames where the picture changes most —
     uploaded under b2dir for the vision pass."""
@@ -2604,10 +2785,25 @@ def _ref_frames(vid: Path, dur: float, rd: Path, b2dir: str) -> dict:
         rfont = ImageFont.load_default(size=20)
     except Exception:  # noqa: BLE001
         rfont = None
+    try:
+        tfonts = _load_fonts()
+    except Exception as e:  # noqa: BLE001
+        print("ref type fonts unavailable:", str(e)[:200], flush=True)
+        tfonts = None
     for n, j in enumerate(sorted(picks)):
         t = round(j * step, 2)
+        full = rd / f"key_{n}_full.png"
+        _run(["ffmpeg", "-v", "error", "-y", "-ss", f"{t:.2f}", "-i", str(vid), "-frames:v", "1", str(full)], "ref key", 60)
+        # the type, measured on the full-size frame (OCR word boxes + font matching): fonts / sizes / colours as facts
+        facts = []
+        if tfonts:
+            try:
+                facts = [w for w in type_facts_img(Image.open(full), tfonts)
+                         if w["score"] >= 0.55 and (sum(ch.isalnum() for ch in w["text"]) >= 2 or (w["text"].isdigit() and w["score"] >= 0.7))]
+            except Exception as e:  # noqa: BLE001
+                print("ref type failed:", str(e)[:200], flush=True)
         raw = rd / f"key_{n}_raw.jpg"
-        _run(["ffmpeg", "-v", "error", "-y", "-ss", f"{t:.2f}", "-i", str(vid), "-frames:v", "1", "-vf", "scale=720:1280", "-q:v", "2", str(raw)], "ref key", 60)
+        Image.open(full).convert("RGB").resize((720, 1280), Image.LANCZOS).save(raw, quality=92)
         # rulers OUTSIDE the picture (left + top margins, in 1080×1920 canvas px) so the vision pass measures
         # positions and sizes instead of guessing; the picture itself is untouched
         L, T = 64, 34
@@ -2629,7 +2825,8 @@ def _ref_frames(vid: Path, dur: float, rd: Path, b2dir: str) -> dict:
                 dr.text((px - 18, 0), str(x), fill=(200, 0, 0), font=rfont)
         out = rd / f"key_{n}.jpg"
         cv.save(out, quality=90)
-        keys.append({"url": _upload_b2(out, f"{b2dir}/key_{n}.jpg", "image/jpeg"), "t": t})
+        keys.append({"url": _upload_b2(out, f"{b2dir}/key_{n}.jpg", "image/jpeg"), "t": t,
+                     "type": [{k: w[k] for k in ("text", "x", "y", "w", "h", "font", "wt", "i", "size", "c", "bg", "score")} for w in facts[:60]]})
     return {"sheets": sheets, "keys": keys}
 
 
@@ -2670,7 +2867,8 @@ def _ref_analyze(p: dict, d: Path) -> dict:
                 face["top"] = round(sorted(tops)[len(tops) // 2] / 1920, 4)
         except Exception as e:  # noqa: BLE001
             print("ref head line failed:", str(e)[:200], flush=True)
-    frames = _ref_frames(vid, dur, rd, f"refstyle/v1/{rid}")
+    b2dir = str(ref.get("dir") or "") if re.fullmatch(r"refstyle/v\d+/\d{15,22}", str(ref.get("dir") or "")) else f"refstyle/v1/{rid}"
+    frames = _ref_frames(vid, dur, rd, b2dir)
     body = {"history_id": p["history_id"], "token": p["plan_token"], "ref": {
         "id": rid, "url": ref.get("url") or "", "author": ref.get("author") or "", "desc": ref.get("desc") or "",
         "dur": round(dur, 3), "words": words, "person": person, **({"face": face} if face else {}), "frames": frames}}

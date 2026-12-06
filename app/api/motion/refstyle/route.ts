@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { tokenMatches, type EditInput } from "@/lib/motion";
 import { REF_VERSION, analyzeRef, loadRefStyle, saveRefStyle, type RefFrames, type RefWord } from "@/lib/motion-refstyle";
+import { REF_FONTS } from "@/lib/motion-ref";
 
 // POST /api/motion/refstyle — called BY the Modal job of the first "🎯 Tiru Gaya" video with a reference nobody used
 // before: the reference's frames (on our storage), words, faces and head line → the vision pass writes its RefDoc →
@@ -48,7 +49,18 @@ export async function POST(req: Request) {
       .map((s: any) => ({ url: String(s.url), t0: Number(s.t0) || 0, step: Number(s.step) || 1, n: Number(s.n) || 12, cols: Number(s.cols) || 4 })),
     keys: (Array.isArray(ref.frames?.keys) ? ref.frames.keys : []).slice(0, 8)
       .filter((k: any) => OUR_FILE.test(String(k?.url || "")))
-      .map((k: any) => ({ url: String(k.url), t: Number(k.t) || 0 })),
+      .map((k: any) => ({
+        url: String(k.url), t: Number(k.t) || 0,
+        // the type the job measured on this frame (OCR + font matching)
+        type: (Array.isArray(k.type) ? k.type : []).slice(0, 60)
+          .filter((w: any) => typeof w?.text === "string" && w.text && typeof w?.font === "string" && w.font in REF_FONTS)
+          .map((w: any) => ({
+            text: String(w.text).slice(0, 40), x: Math.round(Number(w.x) || 0), y: Math.round(Number(w.y) || 0), w: Math.round(Number(w.w) || 0),
+            h: Math.round(Number(w.h) || 0), font: String(w.font), wt: Number(w.wt) || 400, i: w.i ? 1 : 0, size: Math.round(Number(w.size) || 0),
+            c: /^#[0-9A-F]{6}$/i.test(String(w.c)) ? String(w.c) : "#000000", bg: /^#[0-9A-F]{6}$/i.test(String(w.bg)) ? String(w.bg) : "#FFFFFF",
+            score: Number(w.score) || 0,
+          })),
+      })),
   };
   if (!frames.sheets.length) return NextResponse.json({ ok: false, error: "no frames" }, { status: 400 });
   const person = ref.person !== false;

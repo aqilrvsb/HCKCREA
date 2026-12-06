@@ -14,7 +14,7 @@ import { followShareLink } from "@/lib/scraper";
 import { getTikHubConfig } from "@/lib/settings";
 import { createAdminClient } from "@/lib/supabase/admin";
 
-export const REF_VERSION = 2;
+export const REF_VERSION = 3;
 
 export type RefWord = { w: string; t: number; e?: number };
 export type RefCache = {
@@ -136,7 +136,7 @@ export async function refStart(ref: { id: string; url: string }, site: string):
   return {
     ok: true, cached: false, author: v.author || undefined,
     payload: {
-      id: ref.id, url: ref.url, cached: false, video: v.video, desc: v.desc, author: v.author, analyze_url: `${site}/api/motion/refstyle`,
+      id: ref.id, url: ref.url, cached: false, video: v.video, desc: v.desc, author: v.author, analyze_url: `${site}/api/motion/refstyle`, dir: refDir(ref.id),
       cache_url: `${contentBase()}/${cacheKey(ref.id)}`, ...(busy?.length ? { wait: true } : {}),
     },
   };
@@ -196,6 +196,7 @@ els — every graphic other than the captions, in order of appearance. Common fi
 const SPECIMEN = () => `${siteUrl()}/refstyle-specimen.jpg`;
 
 const MEASURE = `HOW TO MEASURE (this is what makes the copy exact)
+- MEASURED TYPE (in the request, per key frame) comes from OCR + matching every word's shape against these very fonts on the real pixels: its font key / weight / italic, size (= the RefDoc "sz"), position (x, y = top-left of the ink, canvas px) and colours are FACTS — use them as they are, over your own impression. Words close together on one line in the same face = one line / run. A word it lists in a different face inside a line = its own run. Text it does not list (missed by OCR): judge it yourself as below.
 - FONTS: compare every text with image 1, the FONT SPECIMEN (each row = a font key in red, then text in that face). Decide by letterforms: serif (feet, thick/thin strokes) or sans; condensed or wide; italic; handwriting; monospace. A serif caption is "instrument"/"playfair"/"dmserif", never a sans. A heavy wide grotesk title is "archivo". Never fall back to "inter"/"montserrat" unless the letters really are those.
 - POSITIONS and SIZES: the key frames have RULERS outside the picture (red numbers = 1080×1920 canvas px: y down the left edge, x along the top). Read every element's top / left / centre and its cap height from the rulers. Font size sz = cap height ÷ 0.72 (lower-case text: x-height ÷ 0.5).
 - CAPTIONS: the subtitles of the speech (they change with every few words, same place and look throughout). Read their centre y on the ruler, their font from the specimen, their size, box colour / radius / padding, and how a key word differs (colour, italic font).
@@ -226,7 +227,29 @@ ${MEASURE}
 PROCEDURE: for every key frame, take the elements the RefDoc shows at that time and compare them with the picture: is each one there, same text, same font key (check the specimen), same size and position (read the rulers), same colours and box, same layer; is anything in the picture MISSING from the RefDoc (add it with its timing); is the caption look / y right; is the background right. Fix the speaker framing only if it is clearly wrong.
 OUTPUT: first a short list of the mismatches you fixed (≤ 40 lines), then a line with exactly ===JSON=== and then the complete corrected RefDoc JSON (all of it, not a diff).`;
 
-export type RefFrames = { sheets: { url: string; t0: number; step: number; n: number; cols: number }[]; keys: { url: string; t: number }[] };
+/** One word of on-screen type, measured by the Modal job (OCR box + the best-matching font of the renderer). */
+export type TypeFact = { text: string; x: number; y: number; w: number; h: number; font: string; wt: number; i: number; size: number; c: string; bg: string; score: number };
+export type RefFrames = { sheets: { url: string; t0: number; step: number; n: number; cols: number }[]; keys: { url: string; t: number; type?: TypeFact[] }[] };
+
+/** The measured type of the key frames as text lines for the vision passes: words on one line in one face merged. */
+function typeFacts(keys: RefFrames["keys"]): string {
+  const out: string[] = [];
+  for (const k of keys) {
+    const ws = [...(k.type ?? [])].sort((a, b) => (Math.abs(a.y - b.y) < Math.max(10, Math.min(a.h, b.h) * 0.5) ? a.x - b.x : a.y - b.y));
+    const lines: { text: string; x: number; y: number; x1: number; font: string; wt: number; i: number; size: number; c: string; bg: string }[] = [];
+    for (const w of ws) {
+      const last = lines[lines.length - 1];
+      if (last && last.font === w.font && last.i === w.i && Math.abs(last.y - w.y) < Math.max(10, w.h * 0.5) && w.x - last.x1 < w.size * 0.9) {
+        last.text += ` ${w.text}`;
+        last.x1 = w.x + w.w;
+      } else lines.push({ text: w.text, x: w.x, y: w.y, x1: w.x + w.w, font: w.font, wt: w.wt, i: w.i, size: w.size, c: w.c, bg: w.bg });
+    }
+    if (!lines.length) continue;
+    out.push(`t=${k.t.toFixed(2)} s: ` + lines.map((l) =>
+      `"${l.text}" ${l.font}${l.i ? " italic" : ""} ${l.wt} sz ${l.size} at x ${l.x}–${l.x1} y ${l.y}, ${l.c} on ${l.bg}`).join(" | "));
+  }
+  return out.join("\n");
+}
 
 const wordList = (words: RefWord[]) => words.map((w, i) => `${i}:${w.w}@${w.t.toFixed(2)}`).join(" ");
 
@@ -240,8 +263,9 @@ export async function analyzeRef(o: { words: RefWord[]; dur: number; frames: Ref
     ...o.frames.sheets.map((s, k) => `image ${k + 2}: contact sheet, ${s.n} frames, ${s.cols} per row, at t = ${s.t0.toFixed(1)} s, then every ${s.step} s`),
     ...o.frames.keys.map((x, k) => `image ${o.frames.sheets.length + k + 2}: key frame at t = ${x.t.toFixed(2)} s (rulers in canvas px)`),
   ].join("\n");
+  const measured = typeFacts(o.frames.keys);
   const facts = `Video: ${o.dur.toFixed(1)} s, 9:16.${o.person ? "" : " NO real person on camera (a faceless / cartoon video)."}${o.desc ? `\nIts caption: ${o.desc.slice(0, 300)}` : ""}
-Transcript (index:word@seconds): ${list || "(no speech)"}`;
+Transcript (index:word@seconds): ${list || "(no speech)"}${measured ? `\nMEASURED TYPE (facts — see HOW TO MEASURE):\n${measured}` : ""}`;
   const t0 = Date.now();
   const first = await orChatVision({
     modelKey: "model_motion",
@@ -302,6 +326,8 @@ RULES
   · everything else stays exactly the reference.
 - Every element keeps its role and shape: a hook title stays a hook title with the same structure (one heavy word + an italic phrase stays that), a checklist stays a checklist (2–5 items from the client's content, same marks, counter and stamp), a crossed list stays crossed, a note stays a short handwritten note, the follow card stays at the end with the same button flip.
 - Texts come from what the CLIENT says, in their language (Bahasa Melayu as spoken), as short as the reference's (a 1-word title → a 1-word title; an item of 3–4 words → 3–4 words). Fix obvious transcription slips. The product name is spelled exactly as given.
+- NOTHING of the reference's own wording survives: every on-screen text is rewritten from the client's speech. An element that only repeats a line of the reference's subtitles (a boxed caption line) is a caption, not a graphic — drop it (the captions already show the client's words).
+- Keep the reference's density: about as many graphics per 10 s as the reference, spread over the whole video (no long stretch with captions only when the reference has none).
 - Cues point at the CLIENT's words (w<i> of the client transcript) at the moment they say the matching idea; keep the reference's rhythm (a new section / title about as often as the reference has them, scaled to the client's length). Every index must exist in the client transcript.
 - Sections: the same backgrounds in the same order, repeated or trimmed to fit the client's length.
 - keys: the client's words that carry the meaning (about the same share of words as the reference marks).
