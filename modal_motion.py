@@ -2599,10 +2599,36 @@ def _ref_frames(vid: Path, dur: float, rd: Path, b2dir: str) -> dict:
         if all(abs(j - q) * step >= 2.5 for q in picks):
             picks.append(j)
     keys = []
+    try:
+        from PIL import ImageFont
+        rfont = ImageFont.load_default(size=20)
+    except Exception:  # noqa: BLE001
+        rfont = None
     for n, j in enumerate(sorted(picks)):
         t = round(j * step, 2)
+        raw = rd / f"key_{n}_raw.jpg"
+        _run(["ffmpeg", "-v", "error", "-y", "-ss", f"{t:.2f}", "-i", str(vid), "-frames:v", "1", "-vf", "scale=720:1280", "-q:v", "2", str(raw)], "ref key", 60)
+        # rulers OUTSIDE the picture (left + top margins, in 1080×1920 canvas px) so the vision pass measures
+        # positions and sizes instead of guessing; the picture itself is untouched
+        L, T = 64, 34
+        im = Image.open(raw).convert("RGB")
+        cv = Image.new("RGB", (L + 720, T + 1280), (255, 255, 255))
+        cv.paste(im, (L, T))
+        dr = ImageDraw.Draw(cv)
+        for y in range(0, 1921, 80):
+            py = T + round(y * 1280 / 1920)
+            major = y % 160 == 0
+            dr.line([(L - (16 if major else 8), py), (L - 1, py)], fill=(200, 0, 0), width=2 if major else 1)
+            if major and 0 < y < 1920:
+                dr.text((2, py - 10), str(y), fill=(200, 0, 0), font=rfont)
+        for x in range(0, 1081, 90):
+            px = L + round(x * 720 / 1080)
+            major = x % 180 == 0
+            dr.line([(px, T - (14 if major else 7)), (px, T - 1)], fill=(200, 0, 0), width=2 if major else 1)
+            if major and 0 < x < 1080:
+                dr.text((px - 18, 0), str(x), fill=(200, 0, 0), font=rfont)
         out = rd / f"key_{n}.jpg"
-        _run(["ffmpeg", "-v", "error", "-y", "-ss", f"{t:.2f}", "-i", str(vid), "-frames:v", "1", "-vf", "scale=720:1280", "-q:v", "3", str(out)], "ref key", 60)
+        cv.save(out, quality=90)
         keys.append({"url": _upload_b2(out, f"{b2dir}/key_{n}.jpg", "image/jpeg"), "t": t})
     return {"sheets": sheets, "keys": keys}
 

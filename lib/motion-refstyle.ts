@@ -7,14 +7,14 @@
 // reference video itself under refstyle/v<REF_VERSION>/<video id>/. Bump REF_VERSION when the analysis improves enough
 // that every reference should be read again.
 import { uploadBufferToContent } from "@/lib/b2";
-import { extractJson } from "@/lib/motion";
+import { extractJson, siteUrl } from "@/lib/motion";
 import { REF_FONTS, cleanRefDoc, type RefDoc } from "@/lib/motion-ref";
 import { orChat, orChatVision } from "@/lib/openrouter";
 import { followShareLink } from "@/lib/scraper";
 import { getTikHubConfig } from "@/lib/settings";
 import { createAdminClient } from "@/lib/supabase/admin";
 
-export const REF_VERSION = 1;
+export const REF_VERSION = 2;
 
 export type RefWord = { w: string; t: number; e?: number };
 export type RefCache = {
@@ -191,49 +191,101 @@ els — every graphic other than the captions, in order of appearance. Common fi
  comment: {"k":"comment","x","y","w","box","handle":{"t","f","c","sz"},"text":{"t","f","c","sz"},"type": true (typed, cursor),"heart","reply":{"at","t","f","c","bg","sz"}} (avatar = the speaker's face)
  image: {"k":"image","q":"what it shows — stock search words in English","x","y","w","h","r","bw","bc"}`;
 
+// The font specimen (public/refstyle-specimen.jpg): every RefDoc font key written in its own face, so the vision pass
+// matches letterforms instead of guessing a default sans.
+const SPECIMEN = () => `${siteUrl()}/refstyle-specimen.jpg`;
+
+const MEASURE = `HOW TO MEASURE (this is what makes the copy exact)
+- FONTS: compare every text with image 1, the FONT SPECIMEN (each row = a font key in red, then text in that face). Decide by letterforms: serif (feet, thick/thin strokes) or sans; condensed or wide; italic; handwriting; monospace. A serif caption is "instrument"/"playfair"/"dmserif", never a sans. A heavy wide grotesk title is "archivo". Never fall back to "inter"/"montserrat" unless the letters really are those.
+- POSITIONS and SIZES: the key frames have RULERS outside the picture (red numbers = 1080×1920 canvas px: y down the left edge, x along the top). Read every element's top / left / centre and its cap height from the rulers. Font size sz = cap height ÷ 0.72 (lower-case text: x-height ÷ 0.5).
+- CAPTIONS: the subtitles of the speech (they change with every few words, same place and look throughout). Read their centre y on the ruler, their font from the specimen, their size, box colour / radius / padding, and how a key word differs (colour, italic font).
+- BACKGROUNDS: flat ("solid"), radial ("grad": centre lighter than the edges), top-to-bottom ("vgrad"), or the real room ("video"). Sample both ends of a gradient.
+- COLOURS: sample exact hex from the key frames (text, boxes, backgrounds, accents).`;
+
 const ANALYZE_SYSTEM = `You are a motion-graphics forensic analyst. You get frames of a short vertical video and its transcript (every spoken word with its index and start time). Transcribe the video's EDIT — every background and section, how the speaker is framed, every on-screen graphic, and the caption style — into a RefDoc JSON, so a renderer can redraw THE SAME DESIGN element for element over other footage. Fidelity is everything: the same fonts, sizes, colours, positions, boxes, entrances, the same number of elements and the same rhythm. Do not simplify, do not invent, do not skip.
 
-THE FRAMES: contact sheets (frames left → right, top → bottom, each stamped with its time in seconds — the stamp is not part of the video) and full-size key frames at the listed times (for exact fonts, colours and positions).
+THE IMAGES: image 1 = the font specimen; then contact sheets (frames left → right, top → bottom, each stamped with its time in seconds — the stamp is not part of the video); then full-size key frames at the listed times, with rulers (for exact fonts, colours, positions and sizes).
 
 ${DSL}
 
+${MEASURE}
+
 RULES
-- Transcribe EVERY graphic, in order, with its true timing: pick the word each one appears on from the frame times and the word times.
+- Transcribe EVERY graphic, in order, with its true timing: pick the word each one appears on from the frame times and the word times. Count them on the contact sheets — a title, a sub-title, a card, a note, a stamp, a counter are separate elements.
 - On-screen text exactly as shown (spelling, case, punctuation, emoji).
-- Measure carefully on 1080 × 1920 (a contact-sheet cell is the whole frame scaled down). Sample colours exactly.
 - A title partly hidden by the speaker's head is "lay": "back".
 - The captions are the subtitles of the speech; a summarising title is an element.
 - Output ONLY the JSON object.`;
 
+const VERIFY_SYSTEM = `You check a RefDoc (a motion-graphics edit written as JSON) against the real video it was transcribed from, and correct it so the renderer redraws that video EXACTLY.
+
+${DSL}
+
+${MEASURE}
+
+PROCEDURE: for every key frame, take the elements the RefDoc shows at that time and compare them with the picture: is each one there, same text, same font key (check the specimen), same size and position (read the rulers), same colours and box, same layer; is anything in the picture MISSING from the RefDoc (add it with its timing); is the caption look / y right; is the background right. Fix the speaker framing only if it is clearly wrong.
+OUTPUT: first a short list of the mismatches you fixed (≤ 40 lines), then a line with exactly ===JSON=== and then the complete corrected RefDoc JSON (all of it, not a diff).`;
+
 export type RefFrames = { sheets: { url: string; t0: number; step: number; n: number; cols: number }[]; keys: { url: string; t: number }[] };
 
-/** Read the reference: frames + transcript → its RefDoc (on its own words), cleaned. */
+const wordList = (words: RefWord[]) => words.map((w, i) => `${i}:${w.w}@${w.t.toFixed(2)}`).join(" ");
+
+/** Read the reference: frames + transcript → its RefDoc (on its own words), then a second look that checks it against
+ *  the key frames and fixes what is off. The second look is best effort (the first RefDoc stands if it fails). */
 export async function analyzeRef(o: { words: RefWord[]; dur: number; frames: RefFrames; person: boolean; desc?: string; deadline: number }):
-  Promise<{ doc: RefDoc; model?: string } | { error: string }> {
-  const list = o.words.map((w, i) => `${i}:${w.w}@${w.t.toFixed(2)}`).join(" ");
+  Promise<{ doc: RefDoc; model?: string; verified?: boolean } | { error: string }> {
+  const list = wordList(o.words);
   const legend = [
-    ...o.frames.sheets.map((s, k) => `image ${k + 1}: contact sheet, ${s.n} frames, ${s.cols} per row, at t = ${s.t0.toFixed(1)} s, then every ${s.step} s`),
-    ...o.frames.keys.map((x, k) => `image ${o.frames.sheets.length + k + 1}: key frame at t = ${x.t.toFixed(2)} s`),
+    "image 1: FONT SPECIMEN",
+    ...o.frames.sheets.map((s, k) => `image ${k + 2}: contact sheet, ${s.n} frames, ${s.cols} per row, at t = ${s.t0.toFixed(1)} s, then every ${s.step} s`),
+    ...o.frames.keys.map((x, k) => `image ${o.frames.sheets.length + k + 2}: key frame at t = ${x.t.toFixed(2)} s (rulers in canvas px)`),
   ].join("\n");
-  const r = await orChatVision({
+  const facts = `Video: ${o.dur.toFixed(1)} s, 9:16.${o.person ? "" : " NO real person on camera (a faceless / cartoon video)."}${o.desc ? `\nIts caption: ${o.desc.slice(0, 300)}` : ""}
+Transcript (index:word@seconds): ${list || "(no speech)"}`;
+  const t0 = Date.now();
+  const first = await orChatVision({
     modelKey: "model_motion",
     systemPrompt: ANALYZE_SYSTEM,
-    textPrompt: `Video: ${o.dur.toFixed(1)} s, 9:16.${o.person ? "" : " NO real person on camera (a faceless / cartoon video)."}${o.desc ? `\nIts caption: ${o.desc.slice(0, 300)}` : ""}
-Transcript (index:word@seconds): ${list || "(no speech)"}
+    textPrompt: `${facts}
 Images:
 ${legend}
 Write the RefDoc. JSON only.`,
-    images: [...o.frames.sheets.map((s) => s.url), ...o.frames.keys.map((k) => k.url)],
+    images: [SPECIMEN(), ...o.frames.sheets.map((s) => s.url), ...o.frames.keys.map((k) => k.url)],
     temperature: 0.2,
-    maxTokens: 12000,
-    timeoutMs: 200_000,
-    deadline: o.deadline,
-    hedgeAfterMs: 90_000,
+    maxTokens: 14000,
+    timeoutMs: 170_000,
+    deadline: Math.min(o.deadline, t0 + 175_000),
+    hedgeAfterMs: 80_000,
     stream: true,
   });
-  if (!r.ok || !r.content) return { error: r.error || "vision failed" };
-  const doc = cleanRefDoc(extractJson(r.content));
+  if (!first.ok || !first.content) return { error: first.error || "vision failed" };
+  const doc = cleanRefDoc(extractJson(first.content));
   if (!doc || !doc.els.length) return { error: "the vision pass returned no usable RefDoc" };
+  // the second look — only when there is time left for it
+  if (o.deadline - Date.now() < 45_000 || !o.frames.keys.length) return { doc };
+  const keyLegend = ["image 1: FONT SPECIMEN", ...o.frames.keys.map((x, k) => `image ${k + 2}: key frame at t = ${x.t.toFixed(2)} s (rulers in canvas px)`)].join("\n");
+  const check = await orChatVision({
+    modelKey: "model_motion",
+    systemPrompt: VERIFY_SYSTEM,
+    textPrompt: `${facts}
+Images:
+${keyLegend}
+
+THE RefDoc TO CHECK (cues "wN" = word N of the transcript above):
+${JSON.stringify(doc)}
+
+Check it against every key frame and write the corrected RefDoc after ===JSON===.`,
+    images: [SPECIMEN(), ...o.frames.keys.map((k) => k.url)],
+    temperature: 0.1,
+    maxTokens: 16000,
+    timeoutMs: Math.max(30_000, o.deadline - Date.now() - 5_000),
+    deadline: o.deadline,
+    stream: true,
+  }).catch(() => null);
+  const body = check?.ok && check.content ? check.content.split("===JSON===").pop() ?? "" : "";
+  const fixed = body ? cleanRefDoc(extractJson(body)) : null;
+  // a fix that lost most of the elements is a truncated answer: keep the first look
+  if (fixed && fixed.els.length >= Math.ceil(doc.els.length * 0.7)) return { doc: fixed, verified: true };
   return { doc };
 }
 

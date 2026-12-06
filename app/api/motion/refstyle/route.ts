@@ -69,7 +69,7 @@ export async function POST(req: Request) {
   });
   const { data: cur } = await admin.from("history").select("metadata").eq("id", id).maybeSingle();
   await admin.from("history").update({
-    metadata: { ...(cur?.metadata || {}), ref_read: { id: rid, els: doc.els.length, sec: doc.sections.length, ms: Date.now() - t0 } },
+    metadata: { ...(cur?.metadata || {}), ref_read: { id: rid, els: doc.els.length, sec: doc.sections.length, verified: !!res.verified, ms: Date.now() - t0 } },
   }).eq("id", id);
   return NextResponse.json({ ok: true, els: doc.els.length, sec: doc.sections.length });
 }
