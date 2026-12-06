@@ -264,7 +264,7 @@ export function cleanRefDoc(raw: unknown): RefDoc | null {
         const runs = runsOf(l.runs ?? l.t, pal, f);
         if (!runs.length) return null;
         const at = cue(l.at);
-        return { runs, f, sz: num(l.sz, 14, 420, 90), c: colorOf(l.c, pal, "#FFFFFF"), ...(at !== undefined ? { at } : {}), ...(l.lh ? { lh: num(l.lh, 0.7, 2, 1.05) } : {}) };
+        return { runs, f, sz: num(l.sz, 14, 420, 90), c: colorOf(l.c, pal, "#FFFFFF"), ...(at !== undefined ? { at } : {}), ...(l.lh ? { lh: num(l.lh, 0.7, 1.35, 1.05) } : {}) };
       }).filter((x): x is Line => !!x);
       if (!lines.length) continue;
       els.push({ ...b, k: "text", x: num(e.x, -200, W + 200, W / 2), y: num(e.y, -100, H, 300), ...(e.w ? { w: num(e.w, 80, 1080, 960) } : {}),

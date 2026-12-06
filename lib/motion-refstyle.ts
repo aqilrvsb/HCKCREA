@@ -14,7 +14,7 @@ import { followShareLink } from "@/lib/scraper";
 import { getTikHubConfig } from "@/lib/settings";
 import { createAdminClient } from "@/lib/supabase/admin";
 
-export const REF_VERSION = 5;
+export const REF_VERSION = 6;
 
 export type RefWord = { w: string; t: number; e?: number };
 export type RefCache = {

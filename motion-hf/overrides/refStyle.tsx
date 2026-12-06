@@ -324,8 +324,13 @@ const FollowCard: React.FC<{ el: FollowEl; s: number; e: number; frame: number; 
   const done = btnF >= 0 && frame >= btnF;
   const bd = frame - btnF;
   const bk = done ? interpolate(bd, [0, 4, 9], [1, 1.1, 1], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' }) : 1;
+  // wide enough for its name and both button labels (a narrow reference card hid the name under the button)
+  const textCol = Math.max(textW(el.name.t, el.name.f, el.name.sz), el.sub ? textW(el.sub.t, el.sub.f, el.sub.sz) : 0);
+  const btnW = Math.max(textW(el.btn.t, el.btn.f, el.btn.sz), textW(el.btn.dt, el.btn.f, el.btn.sz)) + el.btn.sz * 2.1;
+  const width = Math.min(W - 48, Math.max(el.w, pad.px * 2 + A + el.name.sz * 0.5 + textCol + el.name.sz * 0.5 + btnW));
+  const left = Math.min(Math.max(24, el.x), W - 24 - width);
   return (
-    <div style={{ position: 'absolute', left: el.x, top: el.y, width: el.w, padding: `${pad.py}px ${pad.px}px`, boxSizing: 'border-box', display: 'flex', alignItems: 'center',
+    <div style={{ position: 'absolute', left, top: el.y, width, padding: `${pad.py}px ${pad.px}px`, boxSizing: 'border-box', display: 'flex', alignItems: 'center',
       ...boxCss(el.box), ...m.style }}>
       <div style={{ width: A, height: A, borderRadius: '50%', flex: 'none', overflow: 'hidden', border: el.ring ? `${Math.max(3, A * 0.04)}px solid ${el.ring}` : undefined,
         background: '#ccc', marginRight: el.name.sz * 0.5, boxSizing: 'border-box' }}>
@@ -336,7 +341,7 @@ const FollowCard: React.FC<{ el: FollowEl; s: number; e: number; frame: number; 
         {el.sub && <div style={{ ...fontCss(el.sub.f), color: el.sub.c, fontSize: el.sub.sz, lineHeight: 1.15, whiteSpace: 'nowrap' }}>{el.sub.t}</div>}
       </div>
       <div style={{ ...fontCss(el.btn.f), fontSize: el.btn.sz, color: done ? el.btn.dc : el.btn.c, background: done ? el.btn.dbg : el.btn.bg, borderRadius: 999,
-        padding: '0.42em 1.05em', whiteSpace: 'nowrap', flex: 'none', transform: `scale(${bk.toFixed(3)})` }}>{done ? el.btn.dt : el.btn.t}</div>
+        padding: '0.42em 1.05em', whiteSpace: 'nowrap', flex: 'none', marginLeft: el.name.sz * 0.4, transform: `scale(${bk.toFixed(3)})` }}>{done ? el.btn.dt : el.btn.t}</div>
     </div>
   );
 };
@@ -576,6 +581,12 @@ export const MotionRef: React.FC<RefProps> = (p) => {
         if ((over(bx, bx + bw, g.fx0, g.fx1) * over(y, y + bh, g.fy0, g.fy1)) / Math.max(1, fa) > 0.2) {
           if (g.fy0 - 16 - bh >= 150) y = g.fy0 - 16 - bh;
           else if (g.fy1 + 16 + bh <= H - 300) y = g.fy1 + 16;
+          else if (el.k === 'text' && lay) {
+            // no room either side (a big two-line title): behind the speaker, its last line tucked behind the head —
+            // as the reference's big titles sit — never over the face
+            layer = 'back';
+            y = Math.max(150, Math.min(y, g.ht + lay.lines[lay.lines.length - 1].sz * 0.12 - lay.h));
+          }
         }
       }
       const placed = { ...el, ...('y' in el ? { y } : {}), ...(el.k === 'text' ? { x, box: tbox } : {}), ...(layer ? { lay: layer } : {}) } as RefEl;
@@ -594,6 +605,36 @@ export const MotionRef: React.FC<RefProps> = (p) => {
         if (be.x - aEnd > 3 * asz) continue;
         b.el = { ...be, x: Math.round(aEnd + 0.28 * Math.max(asz, bsz)) };
       }
+    }
+    // two texts in front at once that collide (the director's later text over an earlier title): the later one goes
+    // under the earlier when it fits, else the earlier leaves as the later comes in
+    const rectOf = (q: (typeof els)[number]) => {
+      const te = q.el as TextEl, L = q.lay!;
+      const px = te.box ? te.box.px ?? 24 : 0, py = te.box ? te.box.py ?? 14 : 0;
+      const al = te.al ?? 'c', left = (al === 'l' ? te.x : al === 'r' ? te.x - L.w : te.x - L.w / 2) - px;
+      return { x0: left, x1: left + L.w + px * 2, y0: te.y - py, y1: te.y + L.h + py };
+    };
+    const fronts = els.filter((q) => q.el.k === 'text' && q.lay && (q.el as TextEl).lay !== 'back').sort((a, b) => a.s - b.s);
+    for (let j = 0; j < fronts.length; j++) {
+      for (let i = 0; i < j; i++) {
+        const a = fronts[i], b = fronts[j];
+        if (a.e <= b.s || b.e <= a.s) continue;
+        const ra = rectOf(a), rb = rectOf(b);
+        const ov = over(ra.x0, ra.x1, rb.x0, rb.x1) * over(ra.y0, ra.y1, rb.y0, rb.y1);
+        if (ov / Math.max(1, Math.min((ra.x1 - ra.x0) * (ra.y1 - ra.y0), (rb.x1 - rb.x0) * (rb.y1 - rb.y0))) < 0.12) continue;
+        const dy2 = ra.y1 + 20 - rb.y0;
+        if (rb.y1 + dy2 <= H - 320) b.el = { ...(b.el as TextEl), y: Math.round((b.el as TextEl).y + dy2) };
+        else a.e = Math.max(a.s + 6, b.s);
+      }
+    }
+    // the follow card is the ending (the director sometimes cues it on an early "follow")
+    for (const q of els) {
+      if (q.el.k !== 'follow' || q.s >= durationInFrames * 0.6) continue;
+      const len = Math.min(q.e - q.s, fr(5));
+      const s2 = Math.max(0, durationInFrames - len - fr(0.3));
+      if (q.btnF >= 0) q.btnF = Math.min(s2 + len - 10, s2 + Math.max(0, q.btnF - q.s));
+      q.s = s2;
+      q.e = Math.min(durationInFrames, s2 + len + fr(0.3));
     }
 
     // captions
