@@ -12,7 +12,8 @@ import { createClient } from "@/lib/supabase/server";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-export const maxDuration = 60;
+// a big video to a phone on a slow line can take minutes
+export const maxDuration = 300;
 
 const ALLOWED_HOST_SUFFIX = [".backblazeb2.com"];
 
@@ -34,7 +35,12 @@ export async function GET(req: Request) {
     return NextResponse.json({ error: "Host not allowed" }, { status: 400 });
   }
 
-  const res = await fetch(target, { cache: "no-store" });
+  // Resumable: a phone's download that drops halfway asks again with a Range (and If-Range) — passed to B2, its 206
+  // passed back. Without it Chrome on iPhone gave up: "Download failed and cannot be retried".
+  const fwd = new Headers();
+  for (const h of ["range", "if-range"]) { const v = req.headers.get(h); if (v) fwd.set(h, v); }
+  const res = await fetch(target, { cache: "no-store", headers: fwd });
+  if (res.status === 416) return new Response(null, { status: 416, headers: { "Content-Range": res.headers.get("content-range") || "" } });
   if (!res.ok || !res.body) {
     return NextResponse.json({ error: `Fetch failed HTTP ${res.status}` }, { status: 502 });
   }
@@ -42,8 +48,8 @@ export async function GET(req: Request) {
   const headers = new Headers();
   headers.set("Content-Type", res.headers.get("content-type") || "application/octet-stream");
   headers.set("Content-Disposition", `attachment; filename="${name}"`);
-  const len = res.headers.get("content-length");
-  if (len) headers.set("Content-Length", len);
+  for (const h of ["content-length", "content-range", "etag", "last-modified"]) { const v = res.headers.get(h); if (v) headers.set(h, v); }
+  headers.set("Accept-Ranges", "bytes");
   headers.set("Cache-Control", "private, no-store");
-  return new Response(res.body, { headers });
+  return new Response(res.body, { status: res.status === 206 ? 206 : 200, headers });
 }

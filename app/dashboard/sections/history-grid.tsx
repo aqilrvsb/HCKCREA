@@ -44,6 +44,7 @@ import { CategoryPickModal } from "./attachments";
 import { MotionGuardNote, MotionProgress } from "./motion-progress";
 import MotionResubmitDialog from "./motion-resubmit-dialog";
 import MotionReviewDialog, { type ReviewDraft } from "./motion-review-dialog";
+import { useSaveToPhone } from "./save-to-phone";
 import VgcAnswerDialog, { type VgcStepView } from "./vgc-answer-dialog";
 import LazyVideo from "@/app/components/lazy-video";
 import { hideBrand } from "@/lib/hide-brand";
@@ -2802,6 +2803,8 @@ function HistoryCardInner({
   const saved = !!saveStatus?.saved;
   const [saving, setSaving] = useState(false);
   const [saveErr, setSaveErr] = useState<string | null>(null);
+  // iPhone: Download → share sheet ("Save Video" to Photos), see save-to-phone.tsx
+  const phone = useSaveToPhone();
   async function handleSave() {
     if (saved || saving) return;
     setSaving(true);
@@ -2909,8 +2912,13 @@ function HistoryCardInner({
     // (Content-Disposition: attachment) — browsers ignore the <a download>
     // attribute for cross-origin (B2) URLs, and iOS Safari has no download
     // button in its native video controls.
+    const href = `/api/download?url=${encodeURIComponent(item.output_url)}&name=${encodeURIComponent(fileName)}`;
+    if (isVideo && phone.can(fileName)) {
+      void phone.start(href, fileName);
+      return;
+    }
     const a = document.createElement("a");
-    a.href = `/api/download?url=${encodeURIComponent(item.output_url)}&name=${encodeURIComponent(fileName)}`;
+    a.href = href;
     a.download = fileName;
     document.body.appendChild(a);
     a.click();
@@ -2996,6 +3004,8 @@ function HistoryCardInner({
         position: "relative",
       }}
     >
+      {/* iPhone Download → save sheet (portals to <body>) */}
+      {phone.sheet}
       {/* Editor mode — source-tab chip (top-left) + two select checkboxes
           (top-right): BLUE = Text, ORANGE = Cover. */}
       {editorMode && (() => {
