@@ -57,6 +57,9 @@ type ImageMode = "text" | "frame" | "ingredient" | "video";
 const REF_SLOTS = 5;
 // Mirrors GROK_REF_MIN_SECONDS in lib/p10.ts (server-only module, so not imported into this client tab).
 const GROK_REF_MIN_S = 4;
+// 🎐 Goyang length slider — Muse's 2–10 s range (lib/goyang.ts GOYANG_MIN/MAX_SECONDS), default 8.
+const GOYANG_MIN_S = 2;
+const GOYANG_MAX_S = 10;
 
 // Per-provider theme — picker chips use these as the active gradient.
 const PROVIDER_THEME: Record<
@@ -636,8 +639,8 @@ export default function OriginalVideoTab({
     if (provider === "grok" && (duration < 1 || duration > 15)) {
       setDuration(10);
     }
-    // Goyang — Veo 3.1 Lite, fixed 8 s.
-    if (provider === "goyang" && duration !== 8) setDuration(8);
+    // Goyang — Muse 2–10 s slider (owner 2026-12-11), default 8; still one flat price per video.
+    if (provider === "goyang" && (duration < GOYANG_MIN_S || duration > GOYANG_MAX_S)) setDuration(8);
     // Omni 1.2 (ToAPIs) — fixed 15s (flat price, owner's rule 2026-11-20).
     if (provider === "gemini" && duration !== 15) setDuration(15);
     // Gemini Omni Flash 1.1 — enum 4/6/8/10; snap to 8 if out of set.
@@ -719,6 +722,7 @@ export default function OriginalVideoTab({
             product_name: goyangProduct.trim(),
             vibe: prompt.trim(),
             aspect_ratio: aspect === "16:9" ? "16:9" : "9:16",
+            duration: Math.min(GOYANG_MAX_S, Math.max(GOYANG_MIN_S, duration)),
             project_id: projectId,
           }),
         });
@@ -1047,8 +1051,8 @@ export default function OriginalVideoTab({
                 {goyangMsg && <p className="text-[10px] mb-1.5" style={{ color: theme.primary }}>{goyangMsg}</p>}
                 <p className="text-[10px] text-[var(--color-text-secondary)] mb-2">
                   Paste link produk & tekan ⚡ Tarik Info, atau upload 1–3 gambar produk sendiri (lagi banyak angle = label lagi
-                  tepat). AI (Nano Banana 2.1) lukis tangan pegang produk anda, lepas tu goyang-goyang 8 saat — tanpa audio,
-                  tanpa muka.
+                  tepat). AI (Nano Banana 2.1) lukis tangan pegang produk anda, lepas tu goyang-goyang ikut saat yang anda
+                  pilih (2–10 s) — tanpa audio, tanpa muka.
                 </p>
               </>
             )}
@@ -1687,12 +1691,19 @@ export default function OriginalVideoTab({
               </div>
             )}
             {provider === "goyang" && (
-              <div
-                className="px-3 py-2 rounded-lg text-sm font-bold text-center"
-                style={{ background: theme.faint, border: "1px solid " + theme.soft, color: theme.primary }}
-              >
-                Fixed 8s · 720p · tanpa audio
-              </div>
+              <>
+                <input
+                  type="range"
+                  min={GOYANG_MIN_S}
+                  max={GOYANG_MAX_S}
+                  step={1}
+                  value={duration}
+                  onChange={(e) => setDuration(Number(e.target.value))}
+                  className="w-full"
+                  style={{ accentColor: theme.primary }}
+                />
+                <p className="text-[10px] text-[var(--color-text-secondary)] mt-1">720p · tanpa audio · harga sama untuk semua panjang</p>
+              </>
             )}
             {provider === "gemini" && (
               <div

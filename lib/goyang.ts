@@ -17,6 +17,9 @@ import { rehostToContent } from "@/lib/b2";
 import { p10CreateVideo, P10_VEO_LITE_MODEL, P10_MUSE_MODEL } from "@/lib/p10";
 
 export const GOYANG_IMAGE_MODEL = "nano-banana-2.1";
+// Goyang length slider (owner 2026-12-11): Muse's 2–10 s range, default 8; still billed flat per video (rate_goyang).
+export const GOYANG_MIN_SECONDS = 2;
+export const GOYANG_MAX_SECONDS = 10;
 
 export function goyangFramePrompt(productName: string, vibe: string): string {
   const name = productName ? `"${productName}"` : "the product";
@@ -107,7 +110,7 @@ async function failRow(historyId: string, message: string, extra: Record<string,
  *  or `forceVeo` (a settle retry after a failed Muse task), Veo 3.1 Lite takes over from the same start frame. */
 export async function fireGoyangVideo(historyId: string, opts: { forceVeo?: boolean } = {}): Promise<{ ok: boolean; error?: string }> {
   const admin = createAdminClient();
-  const { data: row } = await admin.from("history").select("id, metadata, prompt").eq("id", historyId).single();
+  const { data: row } = await admin.from("history").select("id, metadata, prompt, duration").eq("id", historyId).single();
   const meta = ((row?.metadata as any) || {}) as Record<string, any>;
   const frame = String(meta.start_frame_url || "");
   if (!row || !frame) return { ok: false, error: "no start frame" };
@@ -115,19 +118,21 @@ export async function fireGoyangVideo(historyId: string, opts: { forceVeo?: bool
   const vibe = String(meta.vibe || "");
   const aspectRatio = meta.aspectRatio === "16:9" ? "16:9" : "9:16";
   const tierLog: any[] = Array.isArray(meta.tier_log) ? [...meta.tier_log] : [];
-  const stamp = async (taskId: string, model: string) => {
+  const stamp = async (taskId: string, model: string, seconds: number) => {
     await admin
       .from("history")
-      .update({ task_id: taskId, metadata: { ...meta, provider: "p10", slot: "p10", model, goyang_stage: "video", tier_log: tierLog } })
+      .update({ task_id: taskId, duration: seconds, metadata: { ...meta, provider: "p10", slot: "p10", model, goyang_stage: "video", tier_log: tierLog } })
       .eq("id", historyId);
   };
+  // The client's slider pick (2–10 s, Muse's range); Veo 3.1 Lite only makes 8 s, so the Veo fallback stays 8.
+  const museSeconds = Math.min(GOYANG_MAX_SECONDS, Math.max(GOYANG_MIN_SECONDS, Math.round(Number(row.duration)) || 8));
 
   if (meta.goyang_mode === "product" && !opts.forceVeo) {
     const productImages: string[] = (Array.isArray(meta.image_urls) ? meta.image_urls : []).filter((u: any) => typeof u === "string" && u).slice(0, 3);
-    const m = await p10CreateVideo({ prompt: goyangMusePrompt(name, vibe), model: P10_MUSE_MODEL, aspectRatio, imageUrls: [frame, ...productImages], imageMode: "ingredient", durationMode: 8 });
+    const m = await p10CreateVideo({ prompt: goyangMusePrompt(name, vibe), model: P10_MUSE_MODEL, aspectRatio, imageUrls: [frame, ...productImages], imageMode: "ingredient", durationMode: museSeconds });
     tierLog.push({ ok: m.ok, tier: `${tierLog.length + 1}:p10:${P10_MUSE_MODEL}`, imageCount: 1 + productImages.length, ...(m.ok ? {} : { error: String(m.error).slice(0, 200) }) });
     if (m.ok) {
-      await stamp(m.task_id, P10_MUSE_MODEL);
+      await stamp(m.task_id, P10_MUSE_MODEL, museSeconds);
       return { ok: true };
     }
     // Muse refused — fall through to Veo 3.1 Lite from the same start frame.
@@ -143,7 +148,7 @@ export async function fireGoyangVideo(historyId: string, opts: { forceVeo?: bool
   });
   tierLog.push({ ok: r.ok, tier: `${tierLog.length + 1}:p10:${P10_VEO_LITE_MODEL}`, imageCount: 1, ...(r.ok ? {} : { error: String(r.error).slice(0, 200) }) });
   if (!r.ok) return { ok: false, error: r.error };
-  await stamp(r.task_id, P10_VEO_LITE_MODEL);
+  await stamp(r.task_id, P10_VEO_LITE_MODEL, 8);
   return { ok: true };
 }
 

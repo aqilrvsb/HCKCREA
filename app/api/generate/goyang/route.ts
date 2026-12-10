@@ -3,7 +3,7 @@ import { isTabAllowedForUser } from "@/lib/partner-tab-gate";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { hasEnoughCredits, priceFor } from "@/lib/deduct";
-import { goyangMotionPrompt, runGoyang } from "@/lib/goyang";
+import { goyangMotionPrompt, runGoyang, GOYANG_MIN_SECONDS, GOYANG_MAX_SECONDS } from "@/lib/goyang";
 import { P10_VEO_LITE_MODEL, P10_MUSE_MODEL } from "@/lib/p10";
 
 export const runtime = "nodejs";
@@ -11,8 +11,8 @@ export const runtime = "nodejs";
 export const maxDuration = 300;
 export const dynamic = "force-dynamic";
 
-// POST /api/generate/goyang { image_urls: string[1..3], product_name?, vibe?, aspect_ratio?, project_id? }
-// Original Video → 🎐 Goyang: a hand gently sways the client's product, 8 s, silent (lib/goyang.ts). One History card;
+// POST /api/generate/goyang { image_urls: string[1..3], product_name?, vibe?, aspect_ratio?, duration? (2–10), project_id? }
+// Original Video → 🎐 Goyang: a hand gently sways the client's product, 2–10 s (default 8), silent (lib/goyang.ts). One History card;
 // charged flat rate_goyang only when the video is done (settle).
 export async function POST(req: Request) {
   const sb = await createClient();
@@ -37,6 +37,11 @@ export async function POST(req: Request) {
   const vibe = String(body?.vibe ?? "").replace(/\s+/g, " ").trim().slice(0, 400);
   const aspectRatio = body?.aspect_ratio === "16:9" ? "16:9" : "9:16";
   const projectId = body?.project_id ? String(body.project_id) : null;
+  // Length slider (owner 2026-12-11): Muse makes 2–10 s, default 8. The own-start-frame route runs on Veo 3.1 Lite,
+  // which only makes 8 s. Price stays flat per video either way.
+  const seconds = goyangMode === "frame"
+    ? 8
+    : Math.min(GOYANG_MAX_SECONDS, Math.max(GOYANG_MIN_SECONDS, Math.round(Number(body?.duration)) || 8));
 
   const cost = Number((await priceFor(user.id, "cinema", "goyang")).toFixed(4));
   if (!(await hasEnoughCredits(user.id, cost))) {
@@ -55,7 +60,7 @@ export async function POST(req: Request) {
       prompt: goyangMotionPrompt(productName, vibe),
       reference_url: imageUrls[0],
       task_id: null,
-      duration: 8,
+      duration: seconds,
       cost,
       metadata: {
         modelChoice: "goyang",

@@ -115,7 +115,8 @@ export async function p10CreateVideo(input: {
     // Goyang product route: references only — image 1 is the start frame the prompt pins the framing to.
     if (!refs.length) return { ok: false, error: "Goyang needs a start frame image", provider: "p10" };
     path = "/v1/videos/generations";
-    body = { model: P10_MUSE_MODEL, prompt, duration: 8, resolution: "720p", image_urls: refs.slice(0, 4) };
+    // Muse takes 2–10 s (Goyang slider, owner 2026-12-11); the clip keeps image 1's shape (the 9:16 / 16:9 frame).
+    body = { model: P10_MUSE_MODEL, prompt, duration: Number.isFinite(reqDur) && reqDur >= 2 && reqDur <= 10 ? reqDur : 8, resolution: "720p", image_urls: refs.slice(0, 4) };
   } else if (kind === "veo-lite") {
     // Goyang: one start frame (the Nano Banana product-in-hand shot), fixed 8 s, 720p.
     if (!refs.length) return { ok: false, error: "Goyang needs a start frame image", provider: "p10" };
