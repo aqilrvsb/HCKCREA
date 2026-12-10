@@ -232,7 +232,7 @@ export async function POST(req: Request) {
         imageMode: isVideoRef ? "video" : imageMode,
         ...(isVideoRef ? { videoRef: videoRefUrl } : {}),
         resolution,
-        aspectRatio: imageMode !== "text" ? null : aspectRatio,
+        aspectRatio: imageMode !== "text" && modelChoice !== "grok" ? null : aspectRatio, // Grok: the start frame is fitted to it (lib/frame-fit.ts)
         cinemaProvider:
           modelChoice === "veo"
             ? "veo"
@@ -370,7 +370,7 @@ export async function POST(req: Request) {
           error_message: `Viral model not configured (${modelChoice}/${imageMode})`,
           metadata: {
             imageMode, resolution,
-            aspectRatio: imageMode !== "text" ? null : aspectRatio,
+            aspectRatio: imageMode !== "text" && modelChoice !== "grok" ? null : aspectRatio, // Grok: the start frame is fitted to it (lib/frame-fit.ts)
             cinemaProvider:
               modelChoice === "veo"
                 ? "veo"
@@ -489,7 +489,7 @@ export async function POST(req: Request) {
             imageMode: isVideoRef ? "video" : imageMode,
             ...(isVideoRef ? { videoRef: videoRefUrl } : {}),
             resolution,
-            aspectRatio: imageMode !== "text" ? null : aspectRatio,
+            aspectRatio: imageMode !== "text" && modelChoice !== "grok" ? null : aspectRatio, // Grok: the start frame is fitted to it (lib/frame-fit.ts)
             cinemaProvider:
               modelChoice === "veo"
                 ? "veo"
@@ -523,7 +523,7 @@ export async function POST(req: Request) {
           imageMode: isVideoRef ? "video" : imageMode,
           ...(isVideoRef ? { videoRef: videoRefUrl } : {}),
           resolution,
-          aspectRatio: imageMode !== "text" ? null : aspectRatio,
+          aspectRatio: imageMode !== "text" && modelChoice !== "grok" ? null : aspectRatio, // Grok: the start frame is fitted to it (lib/frame-fit.ts)
           cinemaProvider:
             modelChoice === "veo"
               ? "veo"
@@ -560,7 +560,7 @@ export async function POST(req: Request) {
         error_message: e?.message || "Background error",
         metadata: {
           imageMode, resolution,
-          aspectRatio: imageMode !== "text" ? null : aspectRatio,
+          aspectRatio: imageMode !== "text" && modelChoice !== "grok" ? null : aspectRatio, // Grok: the start frame is fitted to it (lib/frame-fit.ts)
           cinemaProvider:
             modelChoice === "veo"
               ? "veo"

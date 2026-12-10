@@ -10,7 +10,8 @@
 //             watermark — the owner accepted it.
 //   Grok 1.5  POST /v1/videos/generations   model grok-video-1.5 · 1–15 s · 480p / 720p / 1080p
 //             video_generation_mode text_to_video | first_frame_image_to_video (image) | reference_images_to_video
-//             (1–7). A first frame keeps the INPUT IMAGE's shape (a landscape photo gives a landscape clip).
+//             (1–7). A first frame keeps the INPUT IMAGE's shape and ignores aspect_ratio (a landscape photo
+//             gives a landscape clip) — so the photo is fitted to the chosen shape first (lib/frame-fit.ts).
 //             $0.0191/s at 720p (verified 1, 4, 6, 8, 10, 15 s).
 //   Status    GET /v1/tasks/{id} — the one address that answers for both models. Do NOT poll an Omni-style
 //             /v1/videos/{id} for a Grok task: it answers HTTP 501 "Generation failed" for a task that succeeded.
@@ -34,6 +35,7 @@ export type P10StatusResult = {
 
 export const P10_OMNI_MODEL = "gemini-omni-1.2-flash-preview";
 export const P10_GROK_MODEL = "grok-video-1.5";
+const GROK_ASPECTS = ["9:16", "16:9", "1:1", "3:4", "4:3", "2:3", "3:2"];
 // Veo 3.1 Lite — Original Video "🎐 Goyang" (hand-held product sway). POST /v1/videos/generations, fixed 8 s,
 // 720p, 9:16 | 16:9, image_urls[0] = the start frame (mode "frame"). $0.07 per video (measured 2026-12-01).
 export const P10_VEO_LITE_MODEL = "veo3.1-lite";
@@ -99,6 +101,8 @@ export async function p10CreateVideo(input: {
   const refs = (input.imageUrls || []).filter((u) => typeof u === "string" && /^https?:\/\//i.test(u.trim())).map((u) => u.trim());
   const mode = input.imageMode || (refs.length ? "ingredient" : "text");
   const aspect = input.aspectRatio === "16:9" ? "16:9" : "9:16";
+  // Grok takes more shapes than the 16:9 / 9:16 pair the others accept (21:9 left out: reference mode refuses it).
+  const grokAspect = GROK_ASPECTS.includes(String(input.aspectRatio)) ? String(input.aspectRatio) : aspect;
   const reqDur = Math.round(Number(input.durationMode));
   const prompt = String(input.prompt || "").slice(0, 4000);
 
@@ -136,14 +140,17 @@ export async function p10CreateVideo(input: {
       prompt,
       duration: Number.isFinite(reqDur) && reqDur >= 1 && reqDur <= 15 ? reqDur : 10,
       resolution: "720p",
-      aspect_ratio: aspect,
+      aspect_ratio: grokAspect,
     };
     if (refs.length && mode === "ingredient" && refs.length > 1) {
       body.video_generation_mode = "reference_images_to_video";
       body.reference_images = refs.slice(0, 7);
     } else if (refs.length && mode !== "text") {
       body.video_generation_mode = "first_frame_image_to_video";
-      body.image = refs[0];
+      // First-frame mode ignores aspect_ratio and copies the photo's shape, so the photo is fitted to the
+      // chosen shape first (lib/frame-fit.ts) — otherwise a landscape photo always gives a landscape clip.
+      const { fitFrameToAspect } = await import("@/lib/frame-fit");
+      body.image = await fitFrameToAspect(refs[0], grokAspect);
     } else {
       body.video_generation_mode = "text_to_video";
     }

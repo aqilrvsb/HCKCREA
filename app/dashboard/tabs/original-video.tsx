@@ -159,6 +159,29 @@ const PROVIDER_MODES: Record<Provider, ImageMode[]> = {
   goyang: ["ingredient", "frame"],
 };
 
+// Shapes each provider really outputs — the dropdown lists these, and switching provider drops a shape the new one
+// can't make back to 9:16 (TikTok, the default). Grok's start frame is fitted to the shape server-side
+// (lib/frame-fit.ts), so every Grok shape here works whatever the photo's own shape is.
+const ASPECT_LABEL: Record<string, string> = {
+  "9:16": "9:16 (TikTok · Vertical)",
+  "16:9": "16:9 (Facebook · Horizontal)",
+  "1:1": "1:1 (Square)",
+  "3:4": "3:4",
+  "4:3": "4:3",
+  "2:3": "2:3",
+  "3:2": "3:2",
+  "21:9": "21:9 (Ultrawide)",
+};
+const PROVIDER_ASPECTS: Record<Provider, string[]> = {
+  veo: ["9:16", "16:9", "1:1", "2:3", "3:2"],
+  grok: ["9:16", "16:9", "1:1", "3:4", "4:3", "2:3", "3:2"],
+  sora2: ["9:16", "16:9"],
+  gemini: ["9:16", "16:9"],
+  "gemini-flash": ["9:16", "16:9"],
+  seedance: ["9:16", "16:9", "1:1", "3:4", "4:3", "21:9"],
+  goyang: ["9:16", "16:9"],
+};
+
 // Per-(provider, mode) slot count. text=0 by definition; frame is 1
 // (Sora 2) or 2 (Veo start+end frame); ingredient is 3 (Veo + Grok
 // multi-ref). API caps in /api/generate/cinema mirror these.
@@ -598,6 +621,7 @@ export default function OriginalVideoTab({
       // then rejected with "requires a reference image". Fixed 2026-06-30.
       setImageMode(PROVIDER_MODES[provider][0]);
     }
+    if (!PROVIDER_ASPECTS[provider].includes(aspect)) setAspect("9:16");
     if (provider === "veo" && duration !== 8) setDuration(8);
     if (provider === "sora2" && duration !== 8 && duration !== 12) {
       setDuration(8);
@@ -1586,23 +1610,11 @@ export default function OriginalVideoTab({
                 color: "var(--color-text-primary)",
               }}
             >
-              <option value="9:16">9:16 (Vertical)</option>
-              <option value="16:9">16:9 (Horizontal)</option>
-              {provider === "veo" || provider === "grok" ? (
-                <>
-                  <option value="1:1">1:1 (Square)</option>
-                  <option value="2:3">2:3</option>
-                  <option value="3:2">3:2</option>
-                </>
-              ) : null}
-              {provider === "seedance" ? (
-                <>
-                  <option value="1:1">1:1 (Square)</option>
-                  <option value="3:4">3:4</option>
-                  <option value="4:3">4:3</option>
-                  <option value="21:9">21:9 (Ultrawide)</option>
-                </>
-              ) : null}
+              {PROVIDER_ASPECTS[provider].map((a) => (
+                <option key={a} value={a}>
+                  {ASPECT_LABEL[a] || a}
+                </option>
+              ))}
             </select>
           </div>
           <div>
