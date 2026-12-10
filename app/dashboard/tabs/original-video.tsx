@@ -55,6 +55,8 @@ type ImageMode = "text" | "frame" | "ingredient" | "video";
 // render time + submit-time slice in cinema route). Extra state slots
 // stay empty for non-Seedance providers — harmless.
 const REF_SLOTS = 5;
+// Mirrors GROK_REF_MIN_SECONDS in lib/p10.ts (server-only module, so not imported into this client tab).
+const GROK_REF_MIN_S = 4;
 
 // Per-provider theme — picker chips use these as the active gradient.
 const PROVIDER_THEME: Record<
@@ -140,7 +142,8 @@ const PROVIDER_THEME: Record<
 // frame-only.
 const PROVIDER_MODES: Record<Provider, ImageMode[]> = {
   veo: ["ingredient", "text", "frame"],
-  grok: ["frame"],
+  // Grok 1.5 on ToAPIs: references (≥ 4 s), text and start frame — same three as Omni (owner 2026-12-11).
+  grok: ["ingredient", "text", "frame"],
   sora2: ["text", "frame"],
   // GeminiOmni: ingredient + frame. APIPod's gemini-omni-i2v is a true
   // first-frame endpoint (image_urls 1-2 = first frame + optional last
@@ -155,8 +158,9 @@ const PROVIDER_MODES: Record<Provider, ImageMode[]> = {
   // Seedance 2.0 Fast — Reference to Video (r2v). Same reference flow as
   // GeminiOmni's ingredient mode, with 3 attachments + a seconds slider.
   seedance: ["ingredient"],
-  // Goyang: product photos only (1–3) — the server draws the hand-holding start frame from them.
-  goyang: ["ingredient", "frame"],
+  // Goyang: product photos only (1–3) — the server draws the hand-holding start frame from them. The own-start-frame
+  // mode was removed from the tab (owner 2026-12-11); the server still accepts it for old rows / retries.
+  goyang: ["ingredient"],
 };
 
 // Shapes each provider really outputs — the dropdown lists these, and switching provider drops a shape the new one
@@ -237,7 +241,8 @@ export default function OriginalVideoTab({
   projectId,
 }: { projectId?: string } = {}) {
   const [provider, setProvider] = useState<Provider>("gemini");
-  const [imageMode, setImageMode] = useState<ImageMode>("text");
+  // References is the default mode (owner 2026-12-11) — Omni and Grok both open on it.
+  const [imageMode, setImageMode] = useState<ImageMode>("ingredient");
   // Up to 3 ref slots. Per-provider cap applied at submit time so the
   // user doesn't lose picks when switching providers.
   const [refSlots, setRefSlots] = useState<string[]>(Array(REF_SLOTS).fill(""));
@@ -643,6 +648,12 @@ export default function OriginalVideoTab({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [provider]);
+
+  // Grok References can't be shorter than 4 s (ToAPIs refuses it) — lift the slider when that mode is picked.
+  useEffect(() => {
+    if (provider === "grok" && imageMode === "ingredient" && duration < GROK_REF_MIN_S) setDuration(GROK_REF_MIN_S);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [provider, imageMode]);
 
   const theme = PROVIDER_THEME[provider];
   const availableModes = PROVIDER_MODES[provider];
@@ -1636,7 +1647,7 @@ export default function OriginalVideoTab({
             {provider === "grok" && (
               <input
                 type="range"
-                min={1}
+                min={imageMode === "ingredient" ? GROK_REF_MIN_S : 1}
                 max={15}
                 step={1}
                 value={duration}

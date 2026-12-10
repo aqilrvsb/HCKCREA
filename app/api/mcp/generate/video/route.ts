@@ -4,6 +4,7 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { hasEnoughCredits } from "@/lib/deduct";
 import { getGeminiRate, getGrokRate } from "@/lib/settings";
 import { generateVideoWithCascade } from "@/lib/video-cascade";
+import { GROK_REF_MIN_SECONDS } from "@/lib/p10";
 
 // POST /api/mcp/generate/video — MCP-triggered video generation.
 //
@@ -82,7 +83,7 @@ export async function POST(req: Request) {
   const duration =
     modelChoice === "gemini"
       ? 15
-      : Math.min(15, Math.max(1, Math.round(Number(body?.duration) || 10)));
+      : Math.min(15, Math.max(imageMode === "ingredient" ? GROK_REF_MIN_SECONDS : 1, Math.round(Number(body?.duration) || 10)));
   const resolution = "720p";
 
   // Ref-image caps per ToAPIs: Omni frame = first(+last) frame, ingredient ≤5;

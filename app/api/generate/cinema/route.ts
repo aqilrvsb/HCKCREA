@@ -4,6 +4,7 @@ import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { generateVideoWithCascade } from "@/lib/video-cascade";
 import { freshMd5Images } from "@/lib/flagged-image";
+import { GROK_REF_MIN_SECONDS } from "@/lib/p10";
 import { getCinemaRate, getGeminiRate, getGeminiFlashRate, getP2Config, getSeedanceRate, getSetting, getVeoRate } from "@/lib/settings";
 
 // POST /api/generate/cinema — Original Video tab + legacy Viral. Three
@@ -94,11 +95,13 @@ export async function POST(req: Request) {
             ? ([4, 6, 8, 10].includes(Math.round(Number(body?.duration))) ? Math.round(Number(body?.duration)) : 10)
             : modelChoice === "seedance"
               ? Math.min(15, Math.max(4, Math.round(Number(body?.duration || 5))))
-              : Math.min(15, Math.max(1, Math.round(Number(body?.duration || 6))));
+              // Grok References (reference_images_to_video) fails under 4 s on ToAPIs — the client is charged
+              // for the length actually made.
+              : Math.min(15, Math.max(body?.image_mode === "ingredient" ? GROK_REF_MIN_SECONDS : 1, Math.round(Number(body?.duration || 6))));
   // Three image modes (richer than the old image/text split):
   //   • "text"       → no reference images
   //   • "frame"      → single first-frame image (i2v, all 3 providers)
-  //   • "ingredient" → multi-ref (r2v, Veo only — Grok/Sora 2 clamped to frame)
+  //   • "ingredient" → multi-ref (r2v — Sora 2 clamped to frame)
   // Legacy "image" string maps to "frame" for backwards-compat.
   let imageModeRaw: "text" | "frame" | "ingredient" =
     body?.image_mode === "ingredient"
@@ -106,32 +109,17 @@ export async function POST(req: Request) {
       : body?.image_mode === "frame" || body?.image_mode === "image"
         ? "frame"
         : "text";
-  // Clamp ingredient → frame for Grok/Sora 2 (they don't support r2v).
-  // Gemini is the inverse: it only has img_urls (no first-frame concept),
-  // so "frame" → "ingredient" with a single image. The cinema route still
-  // sends "ingredient" so video-cascade + p2 see the canonical mode.
-  // Seedance supports all 3 modes natively (t2v/i2v/r2v) so no clamp.
-  if (
-    imageModeRaw === "ingredient" &&
-    modelChoice !== "veo" &&
-    modelChoice !== "gemini" &&
-    modelChoice !== "gemini-flash" &&
-    modelChoice !== "seedance"
-  ) {
+  // Clamp ingredient → frame for Sora 2 (no r2v). Veo, Omni, Omni Flash, Seedance and — since 2026-12-11 on
+  // ToAPIs — Grok 1.5 (reference_images_to_video) take references natively.
+  if (imageModeRaw === "ingredient" && modelChoice === "sora2") {
     imageModeRaw = "frame";
   }
   // (Gemini frame→ingredient clamp REMOVED 2026-07-06 — APIPod's
   // gemini-omni-i2v is a real first-frame endpoint (1-2 image_urls =
   // first + optional last frame), so Original Video now exposes Start
   // Frame for Omni. Crun/p2 passes the same image_urls unchanged.)
-  // Grok Imagine 1.5 has NO working text-to-video — the model REQUIRES a
-  // start-frame image (provider rejects t2v with "grok-imagine-1.5-preview
-  // requires a reference image"). Force frame mode so the image-required
-  // guard below rejects an image-less Grok submission BEFORE it creates a
-  // billable row / hits the provider. Fixed 2026-06-30.
-  if (modelChoice === "grok") {
-    imageModeRaw = "frame";
-  }
+  // (The 2026-06-30 "Grok is start-frame only" clamp is gone: Grok 1.5 on ToAPIs does text, start frame and
+  // references — owner 2026-12-11: Grok gets the same three modes as Omni.)
   const imageMode = imageModeRaw;
   // GeminiOmni "Video Reference" mode — video-only (no images). The UI
   // sends image_mode="video" + video_url; both providers support it
@@ -206,7 +194,7 @@ export async function POST(req: Request) {
       {
         error:
           modelChoice === "grok"
-            ? "Grok 1.5 needs a start-frame image — upload a reference image first."
+            ? "Grok 1.5 perlukan gambar untuk mod ini — upload gambar dulu, atau pilih Text only."
             : "Reference image required for this image mode",
       },
       { status: 400 }
