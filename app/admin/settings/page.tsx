@@ -929,7 +929,7 @@ export default function AdminSettings() {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             key: "rate_seedance",
-            value: { per_second: num(rateSeedance, 0.75) },
+            value: { per_second: num(rateSeedance, 0.76) },
           }),
         }),
         fetch("/api/admin/settings", {
@@ -2308,7 +2308,7 @@ export default function AdminSettings() {
                 value={rateSeedance}
                 onChange={(e) => setRateSeedance(e.target.value)}
                 className="input !pl-10"
-                placeholder="0.75"
+                placeholder="0.76"
               />
             </div>
           </div>

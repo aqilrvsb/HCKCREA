@@ -311,12 +311,12 @@ export async function getProjectLimit(): Promise<number> {
 }
 
 // Seedance — billed per second of video. Since 2026-12-12 the Original Video Seedance chip is Seedance 2.5 Flash on
-// ToAPIs (measured ≈ $0.1525/s at 720p ≈ RM0.625/s; owner's price RM0.75/s = ~20% markup). Reads rate_seedance.
+// ToAPIs (measured ≈ $0.1525/s at 720p ≈ RM0.625/s; owner's price RM0.76/s = 22% markup). Reads rate_seedance.
 // The legacy seedance_rate (RM0.40) is no longer used — it is below the 2.5 Flash cost.
 export async function getSeedanceRate(): Promise<number> {
   const newRate = await getSetting<any>("rate_seedance");
   const n = Number(newRate?.per_second);
-  return Number.isFinite(n) && n > 0 ? n : 0.75;
+  return Number.isFinite(n) && n > 0 ? n : 0.76;
 }
 
 // ────────────────────────────────────────────────────────────────────
@@ -379,7 +379,7 @@ export async function getGoyangRate(): Promise<number> {
 export async function getHappyWanRate(): Promise<number> {
   const v = await getSetting<any>("rate_happywan");
   const n = Number(v?.per_second);
-  return Number.isFinite(n) && n > 0 ? n : 0.4; // cost $0.08/s ≈ RM0.33 → RM0.40 ≈ 20% markup (owner 2026-12-12)
+  return Number.isFinite(n) && n > 0 ? n : 0.4; // cost $0.08/s ≈ RM0.33 → RM0.40 = 22% markup (owner 2026-12-12)
 }
 
 // Gemini Omni Flash 1.1 — PER-SECOND rate. Unlike the (fixed-10s, flat)
