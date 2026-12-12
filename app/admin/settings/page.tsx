@@ -929,7 +929,7 @@ export default function AdminSettings() {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             key: "rate_seedance",
-            value: { per_second: num(rateSeedance, 0.80) },
+            value: { per_second: num(rateSeedance, 0.75) },
           }),
         }),
         fetch("/api/admin/settings", {
@@ -937,7 +937,7 @@ export default function AdminSettings() {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             key: "rate_happywan",
-            value: { per_second: num(rateHappyWan, 0.45) },
+            value: { per_second: num(rateHappyWan, 0.40) },
           }),
         }),
       ]);
@@ -2297,7 +2297,7 @@ export default function AdminSettings() {
           </div>
           <div>
             <label className="block text-xs font-mono uppercase tracking-wider text-[var(--color-text-muted)] font-bold mb-1.5 flex items-center gap-1.5">
-              <Film className="w-3.5 h-3.5" /> Seedance 2.5 Flash <span className="text-[10px] font-normal text-[var(--color-text-muted)]">/ second (cost ≈ RM0.63)</span>
+              <Film className="w-3.5 h-3.5" /> Seedance 2.5 Flash <span className="text-[10px] font-normal text-[var(--color-text-muted)]">/ second (cost ≈ RM0.625)</span>
             </label>
             <div className="relative">
               <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs font-bold text-[var(--color-text-muted)]">RM</span>
@@ -2308,13 +2308,13 @@ export default function AdminSettings() {
                 value={rateSeedance}
                 onChange={(e) => setRateSeedance(e.target.value)}
                 className="input !pl-10"
-                placeholder="0.80"
+                placeholder="0.75"
               />
             </div>
           </div>
           <div>
             <label className="block text-xs font-mono uppercase tracking-wider text-[var(--color-text-muted)] font-bold mb-1.5 flex items-center gap-1.5">
-              <Film className="w-3.5 h-3.5" /> HappyWan <span className="text-[10px] font-normal text-[var(--color-text-muted)]">/ second (cost ≈ RM0.33)</span>
+              <Film className="w-3.5 h-3.5" /> HappyWan <span className="text-[10px] font-normal text-[var(--color-text-muted)]">/ second (cost ≈ RM0.328)</span>
             </label>
             <div className="relative">
               <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs font-bold text-[var(--color-text-muted)]">RM</span>
@@ -2325,7 +2325,7 @@ export default function AdminSettings() {
                 value={rateHappyWan}
                 onChange={(e) => setRateHappyWan(e.target.value)}
                 className="input !pl-10"
-                placeholder="0.45"
+                placeholder="0.40"
               />
             </div>
           </div>
