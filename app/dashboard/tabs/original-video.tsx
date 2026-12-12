@@ -46,7 +46,7 @@ async function readJsonSafe(r: Response): Promise<any> {
 // provider pulls from its own admin-configured slot pool.
 
 type Status = "idle" | "submitting" | "failed";
-type Provider = "veo" | "grok" | "sora2" | "gemini" | "gemini-flash" | "seedance" | "goyang";
+type Provider = "veo" | "grok" | "sora2" | "gemini" | "gemini-flash" | "seedance" | "happywan" | "goyang";
 // "video" = GeminiOmni Video Reference (upload a source video, no images).
 type ImageMode = "text" | "frame" | "ingredient" | "video";
 
@@ -119,15 +119,21 @@ const PROVIDER_THEME: Record<
     emoji: "🎐",
   },
   seedance: {
-    // Seedance 2.0 Fast (Bytedance Doubao) — pink/magenta gradient
-    // matching the SEEDANCE badge in /admin/usage (#ec4899). Routes
-    // through its own cascade pool (asset='seedance', split out of
-    // 'cinema' 2026-07-15) via the p6 / p1 / p2 adapters.
+    // Seedance 2.5 Flash (ToAPIs, owner 2026-12-12) — pink/magenta gradient matching the SEEDANCE badge in
+    // /admin/usage (#ec4899). Its own cascade pool (asset='seedance').
     primary: "#ec4899",
     soft: "rgba(236,72,153,0.25)",
     faint: "rgba(236,72,153,0.08)",
     gradient: "linear-gradient(135deg, #f472b6, #ec4899)",
     emoji: "🌸",
+  },
+  happywan: {
+    // HappyWan standard (ToAPIs, owner 2026-12-12) — emerald, its own cascade pool (asset='happywan').
+    primary: "#10b981",
+    soft: "rgba(16,185,129,0.25)",
+    faint: "rgba(16,185,129,0.08)",
+    gradient: "linear-gradient(135deg, #34d399, #059669)",
+    emoji: "🌀",
   },
 };
 
@@ -158,9 +164,9 @@ const PROVIDER_MODES: Record<Provider, ImageMode[]> = {
   // Gemini Omni Flash 1.1 — all 3 modes: r2v (ingredient, 1-7 refs), t2v
   // (text), i2v (frame, first + optional last). Duration 4/6/8/10.
   "gemini-flash": ["ingredient", "text", "frame"],
-  // Seedance 2.0 Fast — Reference to Video (r2v). Same reference flow as
-  // GeminiOmni's ingredient mode, with 3 attachments + a seconds slider.
-  seedance: ["ingredient"],
+  // Seedance 2.5 Flash + HappyWan (ToAPIs, 2026-12-12): references (≤ 5), text and start (+ end) frame.
+  seedance: ["ingredient", "text", "frame"],
+  happywan: ["ingredient", "text", "frame"],
   // Goyang: product photos only (1–3) — the server draws the hand-holding start frame from them. The own-start-frame
   // mode was removed from the tab (owner 2026-12-11); the server still accepts it for old rows / retries.
   goyang: ["ingredient"],
@@ -186,6 +192,7 @@ const PROVIDER_ASPECTS: Record<Provider, string[]> = {
   gemini: ["9:16", "16:9"],
   "gemini-flash": ["9:16", "16:9"],
   seedance: ["9:16", "16:9", "1:1", "3:4", "4:3", "21:9"],
+  happywan: ["9:16", "16:9", "1:1", "3:4", "4:3", "21:9"],
   goyang: ["9:16", "16:9"],
 };
 
@@ -201,10 +208,9 @@ function getRefCap(provider: Provider, mode: ImageMode): number {
   // frame: Veo + Seedance + GeminiOmni accept start+end (2 images);
   // Sora 2 + Grok 1.5 accept a single first frame.
   if (mode === "frame")
-    return provider === "veo" || provider === "seedance" || provider === "gemini" || provider === "gemini-flash" ? 2 : 1;
-  // ingredient — Seedance 2.0 r2v accepts up to 9 refs natively; capped at
-  // 3 per user direction 2026-07-15 (same reference flow as GeminiOmni).
-  if (provider === "seedance") return 3;
+    return provider === "veo" || provider === "seedance" || provider === "happywan" || provider === "gemini" || provider === "gemini-flash" ? 2 : 1;
+  // ingredient — Seedance 2.5 Flash takes ≤ 30 references and HappyWan ≤ 50; 5 slots here.
+  if (provider === "seedance" || provider === "happywan") return 5;
   // Gemini Omni Flash 1.1 r2v accepts 1-7 refs; capped at 3 for UX parity.
   if (provider === "gemini-flash") return 3;
   // GeminiOmni (gemini-omni-i2v) rejects >2 frame images — cap at 2 so the
@@ -267,20 +273,22 @@ export default function OriginalVideoTab({
   // Seedance 2.0 Fast — per-second rate (rate_seedance.per_second admin
   // setting). Cost = rate × duration like Grok / Sora 2.
   const [seedanceRatePerSec, setSeedanceRatePerSec] = useState<number | null>(null);
+  // HappyWan — per-second rate (rate_happywan.per_second).
+  const [happywanRatePerSec, setHappywanRatePerSec] = useState<number | null>(null);
   // 🎐 Goyang — flat per-video rate (rate_goyang.per_video) + the product name it puts in the prompts.
   const [goyangRate, setGoyangRate] = useState<number | null>(null);
   const [goyangProduct, setGoyangProduct] = useState("");
-  // Goyang ⚡ Tarik Info: a TikTok Shop / Shopee link fills the product name + up to 3 photos (same /api/product/from-link
-  // as StoryBoard), so the start frame is drawn from the real listing photos.
-  const [goyangLink, setGoyangLink] = useState("");
-  const [goyangPulling, setGoyangPulling] = useState(false);
-  const [goyangMsg, setGoyangMsg] = useState<string | null>(null);
+  // ⚡ Tarik Info (every model): a TikTok Shop / Shopee link fills the product photos (same /api/product/from-link as
+  // StoryBoard). Goyang also takes the name into its own field; the other models get a "Produk: …" line in the prompt.
+  const [productLink, setProductLink] = useState("");
+  const [productPulling, setProductPulling] = useState(false);
+  const [productMsg, setProductMsg] = useState<string | null>(null);
 
-  async function pullGoyangLink() {
-    const url = goyangLink.trim();
-    if (!/^https?:\/\//i.test(url)) return setGoyangMsg("Paste link produk TikTok Shop / Shopee dulu.");
-    setGoyangPulling(true);
-    setGoyangMsg(null);
+  async function pullProductLink() {
+    const url = productLink.trim();
+    if (!/^https?:\/\//i.test(url)) return setProductMsg("Paste link produk TikTok Shop / Shopee dulu.");
+    setProductPulling(true);
+    setProductMsg(null);
     try {
       const r = await fetch("/api/product/from-link", {
         method: "POST",
@@ -289,15 +297,29 @@ export default function OriginalVideoTab({
       });
       const d = await r.json().catch(() => ({}));
       if (!r.ok || !d?.ok) throw new Error(d?.error || "Gagal tarik info produk");
-      if (d.name) setGoyangProduct(String(d.name).slice(0, 120));
+      const name = String(d.name || "").trim().slice(0, 120);
+      if (provider === "goyang") {
+        if (name) setGoyangProduct(name);
+      } else if (name) {
+        // One "Produk: …" line at the top of the prompt (a later pull replaces it).
+        setPrompt((p) => {
+          const line = `Produk: ${name}`;
+          const re = /^Produk: .*$/m;
+          if (re.test(p)) return p.replace(re, line);
+          return p.trim() ? `${line}\n\n${p.trim()}` : `${line}\n\n`;
+        });
+      }
       const imgs: string[] = (Array.isArray(d.images) ? d.images : []).filter((u: any) => typeof u === "string" && u).slice(0, 3);
-      if (imgs.length) setRefSlots(Array.from({ length: REF_SLOTS }, (_, i) => imgs[i] || ""));
+      // Start frame mode: the first listing photo becomes the start frame (the end frame is left alone).
+      if (imgs.length && imageMode === "frame") setRefSlots((prev) => prev.map((u, i) => (i === 0 ? imgs[0] : u)));
+      else if (imgs.length) setRefSlots(Array.from({ length: REF_SLOTS }, (_, i) => imgs[i] || ""));
       const src = d.source === "shopee" ? "Shopee" : "TikTok Shop";
-      setGoyangMsg(`✓ Ditarik dari ${src}: ${imgs.length} gambar + nama produk. Semak gambar di bawah, kemudian tekan Generate.${d.note ? ` ⚠ ${d.note}` : ""}`);
+      const used = imageMode === "frame" ? Math.min(1, imgs.length) : imgs.length;
+      setProductMsg(`✓ Ditarik dari ${src}: ${used} gambar${name ? " + nama produk" : ""}. Semak gambar & prompt, kemudian tekan Generate.${d.note ? ` ⚠ ${d.note}` : ""}`);
     } catch (e: any) {
-      setGoyangMsg(e?.message || "Gagal tarik info produk");
+      setProductMsg(e?.message || "Gagal tarik info produk");
     } finally {
-      setGoyangPulling(false);
+      setProductPulling(false);
     }
   }
   const [status, setStatus] = useState<Status>("idle");
@@ -613,6 +635,12 @@ export default function OriginalVideoTab({
         }
       })
       .catch(() => {});
+    fetch("/api/happywan/rate", { cache: "no-store" })
+      .then((r) => r.json())
+      .then((d) => {
+        if (!cancel && typeof d?.rate === "number") setHappywanRatePerSec(d.rate);
+      })
+      .catch(() => {});
     return () => {
       cancel = true;
     };
@@ -645,10 +673,12 @@ export default function OriginalVideoTab({
     if (provider === "gemini" && duration !== 15) setDuration(15);
     // Gemini Omni Flash 1.1 — enum 4/6/8/10; snap to 8 if out of set.
     if (provider === "gemini-flash" && ![4, 6, 8, 10].includes(duration)) setDuration(8);
-    // Seedance 2.0 Fast — slider 4-15s, default 5 when switching in.
+    // Seedance 2.5 Flash — slider 4-15s, default 5 when switching in.
     if (provider === "seedance" && (duration < 4 || duration > 15)) {
       setDuration(5);
     }
+    // HappyWan — slider 2-15s, default 5 when switching in.
+    if (provider === "happywan" && (duration < 2 || duration > 15)) setDuration(5);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [provider]);
 
@@ -692,6 +722,8 @@ export default function OriginalVideoTab({
   } else if (provider === "seedance" && seedanceRatePerSec != null) {
     // Seedance per-second × duration (4-15s range).
     estCost = (seedanceRatePerSec * duration).toFixed(2);
+  } else if (provider === "happywan" && happywanRatePerSec != null) {
+    estCost = (happywanRatePerSec * duration).toFixed(2);
   }
 
   async function ensurePublicUrl(v: string): Promise<string> {
@@ -777,11 +809,11 @@ export default function OriginalVideoTab({
           // Gemini forces 1080p server-side; we still send the right
           // value here so the optimistic UI cost preview matches what
           // /api/generate/cinema will actually compute.
-          resolution: provider === "gemini-flash" ? "1080p" : provider === "seedance" ? "480p" : "720p",
+          resolution: provider === "gemini-flash" ? "1080p" : "720p",
           aspect_ratio: aspect,
           // Cinema route uses "text" / "frame" / "ingredient" directly.
           image_mode: imageMode,
-          model: provider, // "veo" | "grok" | "sora2" | "gemini" | "seedance"
+          model: provider, // "veo" | "grok" | "sora2" | "gemini" | "seedance" | "happywan"
           // Tag so history grid can route this row into the Original
           // Video tab (separate from legacy Cinema / Grok rows).
           feature: "original-video",
@@ -858,10 +890,10 @@ export default function OriginalVideoTab({
           {/* Seedance 2.0 shown here per user direction 2026-07-15 (Reference
               to Video — same reference flow as GeminiOmni + a seconds slider).
               Grok = Grok Imagine 1.5 Preview (image-to-video, 1-15s, 720p). */}
-          {(["veo", "sora2", "gemini", "gemini-flash", "grok", "seedance", "goyang"] as const)
-            // Since 2026-11-20 only Omni 1.2 + Grok 1.5 (both on ToAPIs) — Veo, Sora 2, Omni Flash and Seedance
-            // hidden per user direction.
-            .filter((p: Provider): boolean => p === "gemini" || p === "grok" || p === "goyang")
+          {(["veo", "sora2", "gemini", "gemini-flash", "grok", "seedance", "happywan", "goyang"] as const)
+            // All on ToAPIs: Omni 1.2, Grok 1.5, Seedance 2.5 Flash + HappyWan (owner 2026-12-12) and Goyang — Veo,
+            // Sora 2 and Omni Flash stay hidden.
+            .filter((p: Provider): boolean => p === "gemini" || p === "grok" || p === "seedance" || p === "happywan" || p === "goyang")
             .map((p) => {
             const active = provider === p;
             const t = PROVIDER_THEME[p];
@@ -896,7 +928,9 @@ export default function OriginalVideoTab({
                       : p === "gemini-flash"
                         ? "Omni Flash"
                         : p === "seedance"
-                          ? "Seedance 2.0"
+                          ? "Seedance 2.5"
+                          : p === "happywan"
+                            ? "HappyWan"
                           : p === "goyang"
                             ? "Goyang"
                             : "Grok 1.5"}
@@ -960,11 +994,39 @@ export default function OriginalVideoTab({
               • Sora 2 + frame   → single Start Frame zone
               • any provider + text → no slots */}
 
-        {/* === Veo + Seedance Start + End Frame layout ===
+        {/* ⚡ Tarik Info — TikTok Shop / Shopee link → product photos (+ name), every model, References + Start frame. */}
+        {(imageMode === "ingredient" || imageMode === "frame") && (
+          <div className="mb-3">
+            <div className="flex gap-2 mb-1.5">
+              <input
+                type="url"
+                value={productLink}
+                onChange={(e) => setProductLink(e.target.value)}
+                onKeyDown={(e) => { if (e.key === "Enter" && !productPulling) { e.preventDefault(); void pullProductLink(); } }}
+                placeholder="Link produk TikTok Shop / Shopee (optional) — https://www.tiktok.com/…"
+                className="flex-1 min-w-0 px-3 py-2 rounded-lg text-xs outline-none"
+                style={{ background: "var(--color-bg)", border: "1px solid var(--color-border)", color: "var(--color-text-primary)" }}
+              />
+              <button
+                type="button"
+                onClick={() => void pullProductLink()}
+                disabled={productPulling || !productLink.trim()}
+                className="px-3 rounded-lg text-xs font-extrabold whitespace-nowrap disabled:opacity-40"
+                style={{ background: theme.gradient, color: "white" }}
+                title="Tarik nama & sampai 3 gambar dari link TikTok Shop / Shopee"
+              >
+                {productPulling ? "Menarik…" : "⚡ Tarik Info"}
+              </button>
+            </div>
+            {productMsg && <p className="text-[10px]" style={{ color: theme.primary }}>{productMsg}</p>}
+          </div>
+        )}
+
+        {/* === Start + End Frame layout (Veo, Seedance, HappyWan, Omni) ===
             Both providers support i2v with start+end frame (Veo
             cfg.videoI2V / Seedance seedance-2.0-mini-lite-i2v). Identical
             2-slot UI — slot 0 = start (required), slot 1 = end (optional). */}
-        {(provider === "veo" || provider === "seedance") &&
+        {(provider === "veo" || provider === "seedance" || provider === "happywan" || provider === "gemini" || provider === "gemini-flash") &&
           imageMode === "frame" && (
             <div className="mb-4 grid grid-cols-2 gap-3">
               <FrameZone
@@ -1027,28 +1089,6 @@ export default function OriginalVideoTab({
             </div>
             {provider === "goyang" && (
               <>
-                <div className="flex gap-2 mb-1.5">
-                  <input
-                    type="url"
-                    value={goyangLink}
-                    onChange={(e) => setGoyangLink(e.target.value)}
-                    onKeyDown={(e) => { if (e.key === "Enter" && !goyangPulling) { e.preventDefault(); void pullGoyangLink(); } }}
-                    placeholder="Link produk TikTok Shop / Shopee (optional) — https://www.tiktok.com/…"
-                    className="flex-1 min-w-0 px-3 py-2 rounded-lg text-xs outline-none"
-                    style={{ background: "var(--color-bg)", border: "1px solid var(--color-border)", color: "var(--color-text-primary)" }}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => void pullGoyangLink()}
-                    disabled={goyangPulling || !goyangLink.trim()}
-                    className="px-3 rounded-lg text-xs font-extrabold whitespace-nowrap disabled:opacity-40"
-                    style={{ background: theme.gradient, color: "white" }}
-                    title="Tarik nama & sampai 3 gambar dari link TikTok Shop / Shopee"
-                  >
-                    {goyangPulling ? "Menarik…" : "⚡ Tarik Info"}
-                  </button>
-                </div>
-                {goyangMsg && <p className="text-[10px] mb-1.5" style={{ color: theme.primary }}>{goyangMsg}</p>}
                 <p className="text-[10px] text-[var(--color-text-secondary)] mb-2">
                   Paste link produk & tekan ⚡ Tarik Info, atau upload 1–3 gambar produk sendiri (lagi banyak angle = label lagi
                   tepat). AI (Nano Banana 2.1) lukis tangan pegang produk anda, lepas tu goyang-goyang ikut saat yang anda
@@ -1717,17 +1757,20 @@ export default function OriginalVideoTab({
                 Fixed 15s · 720p
               </div>
             )}
-            {provider === "seedance" && (
-              <input
-                type="range"
-                min={4}
-                max={15}
-                step={1}
-                value={duration}
-                onChange={(e) => setDuration(Number(e.target.value))}
-                className="w-full"
-                style={{ accentColor: theme.primary }}
-              />
+            {(provider === "seedance" || provider === "happywan") && (
+              <>
+                <input
+                  type="range"
+                  min={provider === "seedance" ? 4 : 2}
+                  max={15}
+                  step={1}
+                  value={duration}
+                  onChange={(e) => setDuration(Number(e.target.value))}
+                  className="w-full"
+                  style={{ accentColor: theme.primary }}
+                />
+                <p className="text-[10px] text-[var(--color-text-secondary)] mt-1">720p · dengan audio · harga ikut saat</p>
+              </>
             )}
             {provider === "gemini-flash" && (
               <div className="grid grid-cols-4 gap-2">
@@ -1778,7 +1821,7 @@ export default function OriginalVideoTab({
               <Loader2 className="w-4 h-4 animate-spin" /> Generating…
             </span>
           ) : (
-            `${theme.emoji} Generate ${provider === "veo" ? "Veo" : provider === "grok" ? "Grok" : provider === "sora2" ? "Sora 2" : provider === "gemini" ? "Omni 1.2" : provider === "gemini-flash" ? "Omni Flash" : provider === "goyang" ? "Goyang" : "Seedance"} Video${estCost ? ` · ~RM${estCost}` : ""}`
+            `${theme.emoji} Generate ${provider === "veo" ? "Veo" : provider === "grok" ? "Grok" : provider === "sora2" ? "Sora 2" : provider === "gemini" ? "Omni 1.2" : provider === "gemini-flash" ? "Omni Flash" : provider === "goyang" ? "Goyang" : provider === "happywan" ? "HappyWan" : "Seedance 2.5"} Video${estCost ? ` · ~RM${estCost}` : ""}`
           )}
         </button>
 

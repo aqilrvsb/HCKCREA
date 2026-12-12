@@ -40,6 +40,7 @@ function friendlyModel(meta: any, type: string, tab?: string | null): string {
   if (s.includes("grok")) return "Grok";
   if (s.includes("sora")) return "Sora 2";
   if (s.includes("seedance")) return "Seedance";
+  if (s.includes("happywan")) return "HappyWan";
   if (s.includes("gemini")) return "Gemini";
   if (s.includes("kling")) return "Kling";
   if (s.includes("veo")) return "Veo";

@@ -312,10 +312,10 @@ export async function POST(req: Request) {
         // shape (img_urls + duration + 1080p) based on imageMode.
         model = "google/gemini-omni";
       } else if (meta.modelChoice === "seedance") {
-        // Seedance 2.0 Fast — pass bare "seedance" keyword. p2.ts +
-        // p6.ts both auto-resolve to the right t2v/i2v/r2v variant
-        // based on refs.
+        // Seedance — bare "seedance" keyword; p10 maps it to Seedance 2.5 Flash.
         model = "seedance";
+      } else if (meta.modelChoice === "happywan") {
+        model = "happywan";
       } else {
         model = refImage ? cfg.grokI2V : cfg.grokT2V;
       }
@@ -452,7 +452,7 @@ export async function POST(req: Request) {
     //   • Grok rows     → tab='cinema' or 'original-video' or 'grok' +
     //                     modelChoice='grok' (or model has 'grok') → grok cascade
     //   • Everything else (UGC, Auto, Veo viral, clone) → video cascade
-    let asset: "video" | "grok" | "cinema" | "sora2" | "gemini" | "gemini-flash" | "seedance" = "video";
+    let asset: "video" | "grok" | "cinema" | "sora2" | "gemini" | "gemini-flash" | "seedance" | "happywan" = "video";
     if (row.tab === "sora2") asset = "sora2";
     else if (meta.modelChoice === "sora2" || /sora/i.test(model)) {
       asset = "sora2";
@@ -468,6 +468,7 @@ export async function POST(req: Request) {
       // fire used — not the generic video pool which may route p6/p5.
       asset = "gemini";
     }
+    else if (meta.modelChoice === "happywan" || /happywan/i.test(model)) asset = "happywan";
     else if (row.tab === "seedance") asset = "seedance";
     else if (meta.modelChoice === "seedance" || /seedance/i.test(model)) {
       // Original Video tab Seedance rows have tab='original-video', not

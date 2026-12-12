@@ -11,6 +11,7 @@ import {
   getGeminiFallbackSlots,
   getGeminiFlashFallbackSlots,
   getSeedanceFallbackSlots,
+  getHappyWanFallbackSlots,
   type CascadeAsset,
 } from "@/lib/cascade-rotation";
 import { isInternalError } from "@/lib/retry-eligibility";
@@ -57,6 +58,7 @@ async function getAutoRetryCap(asset: CascadeAsset): Promise<number> {
   else if (asset === "gemini") slots = await getGeminiFallbackSlots();
   else if (asset === "gemini-flash") slots = await getGeminiFlashFallbackSlots();
   else if (asset === "seedance") slots = await getSeedanceFallbackSlots();
+  else if (asset === "happywan") slots = await getHappyWanFallbackSlots();
   else slots = await getVideoFallbackSlots();
   // Count active slots only — "none" entries are placeholders, not
   // real retry destinations.
@@ -310,6 +312,7 @@ export async function GET(req: Request) {
       // it; this brings the cron in sync. Fixed 2026-06-29.
       rowAsset = "gemini";
     }
+    else if (meta.modelChoice === "happywan" || /happywan/i.test(rowModel)) rowAsset = "happywan";
     else if (row.tab === "seedance") rowAsset = "seedance";
     else if (meta.modelChoice === "seedance" || /seedance/i.test(rowModel)) {
       // Original Video Seedance rows are tab='original-video' — route by
@@ -419,6 +422,7 @@ export async function GET(req: Request) {
       else if (meta.modelChoice === "gemini") model = "google/gemini-omni";
       else if (meta.modelChoice === "sora2") model = "sora2";
       else if (meta.modelChoice === "seedance") model = "seedance";
+      else if (meta.modelChoice === "happywan") model = "happywan";
       else if (meta.modelChoice === "grok") model = refImage ? cfg.grokI2V : cfg.grokT2V;
       else model = refImage ? cfg.videoR2V : cfg.videoT2V;
     }

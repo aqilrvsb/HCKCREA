@@ -151,7 +151,9 @@ function modelLabel(item: HistoryItem): string {
   if (m === "z-image" || m.includes("z-image")) return "Z-Image" + providerSuffix;
   if (m.includes("grok-imagine") || m.includes("grok-3"))
     return "Grok Imagine" + providerSuffix;
+  if (m.includes("seedance-2-5")) return "Seedance 2.5 Flash" + providerSuffix;
   if (m.includes("seedance")) return "Seedance 2.0" + providerSuffix;
+  if (m.includes("happywan")) return "HappyWan" + providerSuffix;
   // Viral tab "Talking Object AI" rows — show the special badge so users can
   // distinguish them from free-form Veo generations on the same tab.
   if (
@@ -215,12 +217,13 @@ function videoModeLabel(item: HistoryItem): string | null {
 // mirrors inferModelHint() in lib/settle.ts: sora → seedance → grok →
 // gemini-omni → veo, so "google/gemini-omni" can't be claimed by the broader
 // veo match.
-type ModelFamily = "gemini" | "gemini-flash" | "grok" | "seedance" | "veo" | "sora2" | "other";
+type ModelFamily = "gemini" | "gemini-flash" | "grok" | "seedance" | "happywan" | "veo" | "sora2" | "other";
 function rowModelFamily(item: HistoryItem): ModelFamily {
   const mc = String((item.metadata as any)?.modelChoice || "").toLowerCase();
   const m = String((item.metadata as any)?.model || "").toLowerCase();
   if (mc === "sora2" || m.includes("sora")) return "sora2";
   if (mc === "seedance" || m.includes("seedance")) return "seedance";
+  if (mc === "happywan" || m.includes("happywan")) return "happywan";
   if (mc === "grok" || m.includes("grok")) return "grok";
   // Flash checked BEFORE plain gemini (its id also contains "gemini-omni").
   if (mc === "gemini-flash" || m.includes("gemini-omni-flash")) return "gemini-flash";
@@ -378,7 +381,7 @@ export default function HistoryGrid({
   // StoryBoard tab shows storyboards only (Image Mode is hidden — owner 2026-11-28): no Semua/Image/Storyboard row.
   const [imgSubTab, setImgSubTab] = useState<"all" | "image" | "storyboard">(STORYBOARD_ONLY ? "storyboard" : "all");
   // Original Video: filter history by which model produced the row.
-  const [vidModelTab, setVidModelTab] = useState<"all" | "gemini" | "gemini-flash" | "grok" | "seedance" | "veo" | "sora2">("all");
+  const [vidModelTab, setVidModelTab] = useState<"all" | "gemini" | "gemini-flash" | "grok" | "seedance" | "happywan" | "veo" | "sora2">("all");
   // Viral tab sub-tab — Talking Object AI generates BOTH a banana-pro
   // image AND a Veo video; users want to browse them as separate lists,
   // same UX as Storytelling. "videos" = the final mp4s (type=video).
@@ -1611,7 +1614,8 @@ export default function HistoryGrid({
             ["gemini", "🔷 Omni", "#06b6d4"],
             ["gemini-flash", "⚡ Omni Flash", "#22d3ee"],
             ["grok", "⚡ Grok", "#f97316"],
-            ["seedance", "🌸 Seedance 2.0", "#ec4899"],
+            ["seedance", "🌸 Seedance", "#ec4899"],
+            ["happywan", "🌀 HappyWan", "#10b981"],
             ["veo", "🎬 Veo", "#facc15"],
             ["sora2", "✨ Sora 2", "#f87171"],
             ["other", "Lain", "#94a3b8"],
@@ -2322,7 +2326,7 @@ function HistoryCardInner({
   // Needed once Seedance became selectable in Original Video (2026-07-15);
   // before that these rows lived on their own tab and never hit veoExtendOk.
   const isSeedanceRow =
-    modelChoiceLower === "seedance" || /seedance/i.test(rawModelLower);
+    modelChoiceLower === "seedance" || modelChoiceLower === "happywan" || /seedance|happywan/i.test(rawModelLower);
   // Which model generates the extension — drives the ExtendDialog branch
   // + the /api/extend/video provider path.
   const extendProvider: "veo" | "grok" | "omni" = isGrokRow

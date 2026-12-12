@@ -27,6 +27,7 @@ import {
   getSeedanceFallbackSlots,
   getGeminiFallbackSlots,
   getGeminiFlashFallbackSlots,
+  getHappyWanFallbackSlots,
   type CascadeAsset,
 } from "@/lib/cascade-rotation";
 import { isInternalError } from "@/lib/retry-eligibility";
@@ -41,6 +42,7 @@ function inferModelHint(model?: string | null): PriceModelHint | undefined {
   const m = String(model || "").toLowerCase();
   if (!m) return undefined;
   if (m.includes("sora")) return "sora2";
+  if (m.includes("happywan")) return "happywan";
   if (m.includes("seedance")) return "seedance";
   if (m.includes("grok")) return "grok";
   // Gemini check ordered before veo because the model id is
@@ -366,6 +368,7 @@ async function getDynamicRetryCap(
   // retry cap was computed from the wrong slot list. Fixed 2026-07-15.
   else if (asset === "gemini") slots = await getGeminiFallbackSlots();
   else if (asset === "gemini-flash") slots = await getGeminiFlashFallbackSlots();
+  else if (asset === "happywan") slots = await getHappyWanFallbackSlots();
   else slots = await getVideoFallbackSlots();
   const count = slots.filter((s) => s !== "none").length;
   const cap = Math.max(
@@ -498,6 +501,10 @@ async function tryAutoRetry(
     // so auto-resubmit walks the same Crun-backed slots, not the generic
     // video pool which may include p6 keys that don't accept this model.
     cascadeAsset = "gemini";
+  }
+  else if (meta.modelChoice === "happywan" || /happywan/i.test(rowModel)) {
+    // HappyWan (Original Video, ToAPIs) → its own pool.
+    cascadeAsset = "happywan";
   }
   else if (hist.tab === "seedance") cascadeAsset = "seedance";
   else if (
@@ -656,9 +663,10 @@ async function tryAutoRetry(
       } else if (meta.modelChoice === "gemini") {
         model = "google/gemini-omni";
       } else if (meta.modelChoice === "seedance") {
-        // Seedance 2.0 Fast — pass bare "seedance" keyword; p2.ts +
-        // p6.ts auto-resolve to the right variant based on refs.
+        // Seedance — bare "seedance" keyword; p10 maps it to Seedance 2.5 Flash, p2/p6 to their own variant.
         model = "seedance";
+      } else if (meta.modelChoice === "happywan") {
+        model = "happywan";
       } else {
         model = refImage ? cfg.grokI2V : cfg.grokT2V;
       }
@@ -782,7 +790,7 @@ async function tryAutoRetry(
     // detected at the top of this function; here it's narrowed to
     // non-image values (image rows take the dedicated image branch
     // above and never reach this point).
-    const videoAsset: "video" | "grok" | "cinema" | "sora2" | "gemini" | "gemini-flash" | "seedance" =
+    const videoAsset: "video" | "grok" | "cinema" | "sora2" | "gemini" | "gemini-flash" | "seedance" | "happywan" =
       cascadeAsset === "image" ? "video" : cascadeAsset;
     const r = await generateVideoWithCascade({
       primaryModel: model,
@@ -1060,11 +1068,12 @@ export async function settleHistoryRow(hist: HistoryRow): Promise<SettleResult> 
     if (modelHint) {
       const baseRate = await priceFor(hist.user_id, reason as any, modelHint);
       const durationSec = Number(hist.duration) || 8;
-      // Grok / Seedance / Sora 2 / Gemini Flash bill per second; Veo + image
+      // Grok / Seedance / HappyWan / Sora 2 / Gemini Flash bill per second; Veo + image
       // models + (fixed-10s) GeminiOmni are flat.
       const liveRate =
         modelHint === "grok" ||
         modelHint === "seedance" ||
+        modelHint === "happywan" ||
         modelHint === "sora2" ||
         modelHint === "gemini-flash"
           ? Number((baseRate * durationSec).toFixed(4))

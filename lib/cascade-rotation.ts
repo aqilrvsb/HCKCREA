@@ -37,7 +37,8 @@ export const VIDEO_ALLOWED: SlotProvider[] = [
   "p1", "p2-a", "p2-b", "p5",
   "p6-a", "p6-b", "p6-c", "p6-d", "p6-e", "p6-f", "p6-g", "p6-h",
   "p7",
-  // p10 = ToAPIs (lib/p10.ts) — Omni 1.2 + Grok 1.5. Listed several times in a pool on purpose: each listing is one
+  // p10 = ToAPIs (lib/p10.ts) — Omni 1.2, Grok 1.5, Seedance 2.5 Flash, HappyWan (+ Goyang's Muse / Veo Lite).
+  // Listed several times in a pool on purpose: each listing is one
   // more ToAPIs attempt (2026-11-20: main p10 + fallback p10 ×2 = 3 tries, then the error).
   "p10",
   "none",
@@ -83,12 +84,13 @@ const DEFAULT_GEMINI_FALLBACK: SlotProvider[] = ["p10", "p10", "none", "none", "
 // filter, so it's the only slot that works for AI-face storyboards. p6 slots
 // (APIPod) are fallback only (they still 403 on faces, but survive if p7 is
 // down and the content has no faces).
-const DEFAULT_SEEDANCE_MAIN: SlotProvider[] = ["p7", "p6-a", "none", "none", "none", "none", "none", "none", "none", "none"];
-// p7 FIRST in fallback too — Resubmit uses forceFirstFallback (starts at the
-// first fallback slot), so p7 must lead here or a Seedance resubmit would land
-// on p6 (face filter → fails on AI-face storyboards). p6-c stays as the
-// second-line for the rare case p7 itself is down.
-const DEFAULT_SEEDANCE_FALLBACK: SlotProvider[] = ["p7", "p6-c", "none", "none", "none", "none", "none", "none", "none", "none"];
+// Since 2026-12-12 Seedance = Seedance 2.5 Flash on ToAPIs (p10): main p10 + fallback p10 ×2 = 3 tries, then the
+// error — same rule as Omni / Grok. (p6 / p7 would quietly swap in Seedance 2.0 mini — a different model.)
+const DEFAULT_SEEDANCE_MAIN: SlotProvider[] = ["p10", "none", "none", "none", "none", "none", "none", "none", "none", "none"];
+const DEFAULT_SEEDANCE_FALLBACK: SlotProvider[] = ["p10", "p10", "none", "none", "none", "none", "none", "none", "none", "none"];
+// HappyWan (2026-12-12) — ToAPIs only (no other provider sells it): main p10 + fallback p10 ×2.
+const DEFAULT_HAPPYWAN_MAIN: SlotProvider[] = ["p10", "none", "none", "none", "none", "none", "none", "none", "none", "none"];
+const DEFAULT_HAPPYWAN_FALLBACK: SlotProvider[] = ["p10", "p10", "none", "none", "none", "none", "none", "none", "none", "none"];
 // Gemini Omni Flash 1.1 — APIPod-only (p6). Its OWN pool so admin can rotate it
 // independently of the (Crun-based) GeminiOmni pool above. Main rotates two p6
 // keys for throughput; fallback covers another key for retries.
@@ -262,7 +264,24 @@ export async function getSeedanceFallbackSlots(): Promise<SlotProvider[]> {
   return sanitizeSlotList(raw?.slots, count, VIDEO_ALLOWED, DEFAULT_SEEDANCE_FALLBACK);
 }
 
-export type CascadeAsset = "video" | "image" | "grok" | "cinema" | "sora2" | "gemini" | "gemini-flash" | "seedance";
+// HappyWan cascade — its own pool (happywan_main_slots / happywan_fallback_slots), same shape as the others.
+export async function getHappyWanMainSlots(): Promise<SlotProvider[]> {
+  const [count, raw] = await Promise.all([
+    getSlotCount("happywan_main_count"),
+    getSetting<{ slots: SlotProvider[] }>("happywan_main_slots"),
+  ]);
+  return sanitizeSlotList(raw?.slots, count, VIDEO_ALLOWED, DEFAULT_HAPPYWAN_MAIN);
+}
+
+export async function getHappyWanFallbackSlots(): Promise<SlotProvider[]> {
+  const [count, raw] = await Promise.all([
+    getSlotCount("happywan_fallback_count"),
+    getSetting<{ slots: SlotProvider[] }>("happywan_fallback_slots"),
+  ]);
+  return sanitizeSlotList(raw?.slots, count, VIDEO_ALLOWED, DEFAULT_HAPPYWAN_FALLBACK);
+}
+
+export type CascadeAsset = "video" | "image" | "grok" | "cinema" | "sora2" | "gemini" | "gemini-flash" | "seedance" | "happywan";
 
 // Atomic round-robin counter for either MAIN or FALLBACK slot list.
 // Two separate counters per asset so main/fallback rotation are

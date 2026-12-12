@@ -42,6 +42,8 @@ import {
   getGeminiFlashFallbackSlots,
   getSeedanceMainSlots,
   getSeedanceFallbackSlots,
+  getHappyWanMainSlots,
+  getHappyWanFallbackSlots,
   nextMainStartIndex,
   nextFallbackStartIndex,
   slotToProvider,
@@ -91,7 +93,7 @@ export type VideoCascadeInput = {
    *  cascade (p1 + p6). "gemini" routes through the GeminiOmni cascade
    *  (p2-a + p2-b at launch). Each asset has independent slot lists +
    *  round-robin counters in lib/cascade-rotation.ts. */
-  asset?: "video" | "grok" | "cinema" | "sora2" | "gemini" | "gemini-flash" | "seedance";
+  asset?: "video" | "grok" | "cinema" | "sora2" | "gemini" | "gemini-flash" | "seedance" | "happywan";
 };
 
 export type VideoCascadeTierLog = {
@@ -231,7 +233,8 @@ async function fireVideoSlot(slot: SlotProvider, input: VideoCascadeInput, promp
       };
     }
     if (slot === "p10") {
-      // ToAPIs — Gemini Omni 1.2 + Grok Video 1.5 (lib/p10.ts). The cascade's model id picks which one.
+      // ToAPIs (lib/p10.ts) — Omni 1.2, Grok 1.5, Seedance 2.5 Flash, HappyWan, Muse, Veo Lite. The cascade's model
+      // id picks which one.
       const { p10CreateVideo } = await import("@/lib/p10");
       const r = await p10CreateVideo({ prompt, model: primaryModel, aspectRatio, imageUrls, imageMode, durationMode, refVideoUrl });
       return {
@@ -291,7 +294,9 @@ export async function generateVideoWithCascade(
               ? getGeminiFlashMainSlots
               : asset === "seedance"
                 ? getSeedanceMainSlots
-                : getVideoMainSlots;
+                : asset === "happywan"
+                  ? getHappyWanMainSlots
+                  : getVideoMainSlots;
   const getFbs =
     asset === "grok"
       ? getGrokFallbackSlots
@@ -305,7 +310,9 @@ export async function generateVideoWithCascade(
               ? getGeminiFlashFallbackSlots
               : asset === "seedance"
                 ? getSeedanceFallbackSlots
-                : getVideoFallbackSlots;
+                : asset === "happywan"
+                  ? getHappyWanFallbackSlots
+                  : getVideoFallbackSlots;
 
   // SINGLE-SHOT per user direction. Two modes:
   //   retry=false (initial fire): pick ONE main slot via round-robin

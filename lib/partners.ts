@@ -25,6 +25,7 @@ export const PARTNER_RATE_MODELS = [
   "sora2",
   "gemini",
   "gemini-flash",
+  "happywan",
   "motion",
 ] as const;
 export type PartnerRateModel = (typeof PARTNER_RATE_MODELS)[number];

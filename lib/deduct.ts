@@ -44,6 +44,7 @@ export type PriceModelHint =
   | "sora2"
   | "gemini"
   | "gemini-flash"
+  | "happywan"
   | "goyang"
   | "motion";
 
@@ -104,6 +105,11 @@ async function basePriceFor(
     // Gemini Omni Flash 1.1 — PER-SECOND rate (settle multiplies × duration).
     const { getGeminiFlashRate } = await import("@/lib/settings");
     return await getGeminiFlashRate();
+  }
+  if (modelHint === "happywan") {
+    // HappyWan (ToAPIs, Original Video) — PER-SECOND rate (settle multiplies × duration).
+    const { getHappyWanRate } = await import("@/lib/settings");
+    return await getHappyWanRate();
   }
   if (modelHint === "goyang") {
     // Goyang (hand-held product sway, Veo 3.1 Lite) — flat per video.

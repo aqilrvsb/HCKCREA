@@ -5,7 +5,7 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { generateVideoWithCascade } from "@/lib/video-cascade";
 import { freshMd5Images } from "@/lib/flagged-image";
 import { GROK_REF_MIN_SECONDS } from "@/lib/p10";
-import { getCinemaRate, getGeminiRate, getGeminiFlashRate, getP2Config, getSeedanceRate, getSetting, getVeoRate } from "@/lib/settings";
+import { getCinemaRate, getGeminiRate, getGeminiFlashRate, getHappyWanRate, getP2Config, getSeedanceRate, getSetting, getVeoRate } from "@/lib/settings";
 
 // POST /api/generate/cinema — Original Video tab + legacy Viral. Three
 // provider options:
@@ -52,7 +52,7 @@ export async function POST(req: Request) {
   // Gemini fixes resolution at 1080p; other providers honour the request
   // body (or default to 720p). Sora 2 / Veo / Grok still go through their
   // existing 720/480p validation.
-  const modelChoice: "grok" | "veo" | "sora2" | "gemini" | "gemini-flash" | "seedance" =
+  const modelChoice: "grok" | "veo" | "sora2" | "gemini" | "gemini-flash" | "seedance" | "happywan" =
     body?.model === "veo"
       ? "veo"
       : body?.model === "sora2"
@@ -63,7 +63,9 @@ export async function POST(req: Request) {
             ? "gemini-flash"
             : body?.model === "seedance"
               ? "seedance"
-              : "grok";
+              : body?.model === "happywan"
+                ? "happywan"
+                : "grok";
   // Omni 1.2 on ToAPIs (since 2026-11-20) is 720p only; Omni Flash stays 1080p (hidden in the UI).
   const resolution =
     modelChoice === "gemini"
@@ -78,7 +80,8 @@ export async function POST(req: Request) {
   //   • Sora 2   → 8 or 12 (APIPod's sora-2-vip enum)
   //   • Gemini   → fixed 10s (Original Video tab UX choice; API accepts
   //               4|6|8|10 but the chip only exposes 10)
-  //   • Seedance → 4-15 (Seedance 2.0 Fast spec; slider)
+  //   • Seedance → 4-15 (Seedance 2.5 Flash on ToAPIs takes 4–30; slider capped at 15)
+  //   • HappyWan → 2-15 (ToAPIs takes 2–45; slider capped at 15)
   //   • Grok     → 1-15 (Grok Imagine 1.5 Preview spec; slider, per-second
   //               billing). Was 6-30 (legacy grok) which floored a client's
   //               3s pick up to 6s — fixed 2026-06-19 so the slider is honoured.
@@ -95,6 +98,8 @@ export async function POST(req: Request) {
             ? ([4, 6, 8, 10].includes(Math.round(Number(body?.duration))) ? Math.round(Number(body?.duration)) : 10)
             : modelChoice === "seedance"
               ? Math.min(15, Math.max(4, Math.round(Number(body?.duration || 5))))
+              : modelChoice === "happywan"
+              ? Math.min(15, Math.max(2, Math.round(Number(body?.duration || 5))))
               // Grok References (reference_images_to_video) fails under 4 s on ToAPIs — the client is charged
               // for the length actually made.
               : Math.min(15, Math.max(body?.image_mode === "ingredient" ? GROK_REF_MIN_SECONDS : 1, Math.round(Number(body?.duration || 6))));
@@ -121,6 +126,22 @@ export async function POST(req: Request) {
   // (The 2026-06-30 "Grok is start-frame only" clamp is gone: Grok 1.5 on ToAPIs does text, start frame and
   // references — owner 2026-12-11: Grok gets the same three modes as Omni.)
   const imageMode = imageModeRaw;
+  // The ToAPIs models (Grok, Omni, Seedance, HappyWan) fit a start frame / image 1 to the chosen shape, so the
+  // shape is kept on the row for retries; the older providers take the image's own shape (null).
+  const storedAspect =
+    imageMode === "text" || ["grok", "gemini", "seedance", "happywan"].includes(modelChoice) ? aspectRatio : null;
+  const cinemaProvider =
+    modelChoice === "veo"
+      ? "veo"
+      : modelChoice === "sora2"
+        ? "apipod"
+        : modelChoice === "gemini"
+          ? "crun"
+          : modelChoice === "seedance"
+            ? "bytedance"
+            : modelChoice === "happywan"
+              ? "happywan"
+              : "grok-imagine";
   // GeminiOmni "Video Reference" mode — video-only (no images). The UI
   // sends image_mode="video" + video_url; both providers support it
   // (P2 Crun video_list, P6 APIPod gemini-omni-extend). Only meaningful
@@ -220,17 +241,8 @@ export async function POST(req: Request) {
         imageMode: isVideoRef ? "video" : imageMode,
         ...(isVideoRef ? { videoRef: videoRefUrl } : {}),
         resolution,
-        aspectRatio: imageMode !== "text" && modelChoice !== "grok" ? null : aspectRatio, // Grok: the start frame is fitted to it (lib/frame-fit.ts)
-        cinemaProvider:
-          modelChoice === "veo"
-            ? "veo"
-            : modelChoice === "sora2"
-              ? "apipod"
-              : modelChoice === "gemini"
-                ? "crun"
-                : modelChoice === "seedance"
-                  ? "bytedance"
-                  : "grok-imagine",
+        aspectRatio: storedAspect,
+        cinemaProvider,
         modelChoice,
         featureType,
         // Full attachment array for Resubmit re-fire
@@ -307,9 +319,12 @@ export async function POST(req: Request) {
         const geminiFlashRate = await getGeminiFlashRate();
         cost = Number((geminiFlashRate * duration).toFixed(4));
       } else if (modelChoice === "seedance") {
-        // Seedance 2.0 Fast — per-second rate × duration (4-15s range).
+        // Seedance 2.5 Flash — per-second rate × duration (4-15s range).
         const seedanceRate = await getSeedanceRate();
         cost = Number((seedanceRate * duration).toFixed(4));
+      } else if (modelChoice === "happywan") {
+        // HappyWan — per-second rate × duration (2-15s range).
+        cost = Number(((await getHappyWanRate()) * duration).toFixed(4));
       } else {
         // Grok per-second
         cost = Number((cinemaRatePerSec * duration).toFixed(4));
@@ -340,13 +355,11 @@ export async function POST(req: Request) {
         // -t2v/-i2v/-r2v variant from imageMode + refs.
         model = "gemini-omni-flash-1.1";
       } else if (modelChoice === "seedance") {
-        // Seedance 2.0 Fast — pass the bare "seedance" keyword. Both
-        // adapters auto-resolve to the right variant based on refs:
-        //   • lib/p2.ts isSeedance branch  → bytedance/seedance2-0-fast-{t2v,r2v}
-        //   • lib/p6.ts apipodVideoModel   → seedance-2.0-fast-{t2v,i2v,r2v}
-        // No per-mode resolution here — the substring "seedance" is what
-        // both adapters key off.
+        // Seedance — the bare "seedance" keyword: p10 (ToAPIs) maps it to Seedance 2.5 Flash; p2 / p6 / p7 still
+        // resolve their own Seedance variant if an admin points the pool at them.
         model = "seedance";
+      } else if (modelChoice === "happywan") {
+        model = "happywan"; // ToAPIs only
       } else {
         model = imageMode !== "text" ? cfg.grokI2V : cfg.grokT2V;
       }
@@ -358,17 +371,8 @@ export async function POST(req: Request) {
           error_message: `Viral model not configured (${modelChoice}/${imageMode})`,
           metadata: {
             imageMode, resolution,
-            aspectRatio: imageMode !== "text" && modelChoice !== "grok" ? null : aspectRatio, // Grok: the start frame is fitted to it (lib/frame-fit.ts)
-            cinemaProvider:
-              modelChoice === "veo"
-                ? "veo"
-                : modelChoice === "sora2"
-                  ? "apipod"
-                  : modelChoice === "gemini"
-                    ? "crun"
-                    : modelChoice === "seedance"
-                      ? "bytedance"
-                      : "grok-imagine",
+            aspectRatio: storedAspect,
+            cinemaProvider,
             modelChoice,
             featureType,
             upload_status: "failed",
@@ -397,7 +401,7 @@ export async function POST(req: Request) {
             ? []
             : modelChoice === "sora2"
               ? effectiveImageUrls.slice(0, 1)
-              : modelChoice === "seedance"
+              : modelChoice === "seedance" || modelChoice === "happywan"
                 ? effectiveImageUrls.slice(0, 5)
                 : effectiveImageUrls.slice(0, 3);
 
@@ -452,7 +456,9 @@ export async function POST(req: Request) {
                   ? "gemini-flash"
                   : modelChoice === "seedance"
                     ? "seedance"
-                    : "video",
+                    : modelChoice === "happywan"
+                      ? "happywan"
+                      : "video",
       });
       if (result.ok) {
         createdOk = true;
@@ -477,17 +483,8 @@ export async function POST(req: Request) {
             imageMode: isVideoRef ? "video" : imageMode,
             ...(isVideoRef ? { videoRef: videoRefUrl } : {}),
             resolution,
-            aspectRatio: imageMode !== "text" && modelChoice !== "grok" ? null : aspectRatio, // Grok: the start frame is fitted to it (lib/frame-fit.ts)
-            cinemaProvider:
-              modelChoice === "veo"
-                ? "veo"
-                : modelChoice === "sora2"
-                  ? "apipod"
-                  : modelChoice === "gemini"
-                    ? "crun"
-                    : modelChoice === "seedance"
-                      ? "bytedance"
-                      : "grok-imagine",
+            aspectRatio: storedAspect,
+            cinemaProvider,
             modelChoice,
             featureType,
             // Persist the actual (fresh-md5, for video-ref) image list so
@@ -511,17 +508,8 @@ export async function POST(req: Request) {
           imageMode: isVideoRef ? "video" : imageMode,
           ...(isVideoRef ? { videoRef: videoRefUrl } : {}),
           resolution,
-          aspectRatio: imageMode !== "text" && modelChoice !== "grok" ? null : aspectRatio, // Grok: the start frame is fitted to it (lib/frame-fit.ts)
-          cinemaProvider:
-            modelChoice === "veo"
-              ? "veo"
-              : modelChoice === "sora2"
-                ? "apipod"
-                : modelChoice === "gemini"
-                  ? "crun"
-                  : modelChoice === "seedance"
-                    ? "bytedance"
-                    : "grok-imagine",
+          aspectRatio: storedAspect,
+          cinemaProvider,
           modelChoice,
           featureType,
           // Persist the actual (fresh-md5, for video-ref) image list so
@@ -548,17 +536,8 @@ export async function POST(req: Request) {
         error_message: e?.message || "Background error",
         metadata: {
           imageMode, resolution,
-          aspectRatio: imageMode !== "text" && modelChoice !== "grok" ? null : aspectRatio, // Grok: the start frame is fitted to it (lib/frame-fit.ts)
-          cinemaProvider:
-            modelChoice === "veo"
-              ? "veo"
-              : modelChoice === "sora2"
-                ? "apipod"
-                : modelChoice === "gemini"
-                  ? "crun"
-                  : modelChoice === "seedance"
-                    ? "bytedance"
-                    : "grok-imagine",
+          aspectRatio: storedAspect,
+          cinemaProvider,
           modelChoice,
           featureType,
           upload_status: "failed",

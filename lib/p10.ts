@@ -14,7 +14,16 @@
 //             photo gives a landscape clip) — so image 1 is fitted to the chosen shape first (lib/frame-fit.ts).
 //             Text-to-video honours aspect_ratio.
 //             $0.0191/s at 720p (verified 1, 4, 6, 8, 10, 15 s).
-//   Status    GET /v1/tasks/{id} — the one address that answers for both models. Do NOT poll an Omni-style
+//   Seedance  POST /v1/videos/generations   model seedance-2-5-flash · 4–30 s (we cap 15) · 480p / 720p · audio on
+//   2.5 Flash image_with_roles first_frame (+ last_frame) | reference_image (≤ 30). Reference mode honours aspect_ratio
+//             (landscape photo → 720×1280 at 9:16, measured 2026-12-12); frame mode must send "adaptive", which
+//             copies the photo's shape — so the frame is fitted to the chosen shape first.
+//             Token-billed: $0.6111 per 4 s at 720p (≈ $0.153/s, measured 2026-12-12).
+//   HappyWan  POST /v1/videos/generations   model happywan · 2–45 s (we cap 15) · default 1080p → we send 720p · audio
+//             image_with_roles first_frame / last_frame | reference_images (≤ 50, reference_task_type "reference").
+//             Reference mode honours the ratio (landscape photo → 720×1280 at 9:16); frames are fitted like Seedance.
+//             $0.08/s at 720p (measured $0.16 per 2 s, 2026-12-12; audio on or off costs the same).
+//   Status    GET /v1/tasks/{id} — the one address that answers for every model. Do NOT poll an Omni-style
 //             /v1/videos/{id} for a Grok task: it answers HTTP 501 "Generation failed" for a task that succeeded.
 //
 // Key: app_settings.toapis_key = { key, base }. Image URLs must be public (no base64). Outputs stay 30 days on
@@ -36,6 +45,10 @@ export type P10StatusResult = {
 
 export const P10_OMNI_MODEL = "gemini-omni-1.2-flash-preview";
 export const P10_GROK_MODEL = "grok-video-1.5";
+// Original Video (owner 2026-12-12): Seedance 2.5 Flash + HappyWan standard — both 720p, audio on, 6 shapes.
+export const P10_SEEDANCE_MODEL = "seedance-2-5-flash";
+export const P10_HAPPYWAN_MODEL = "happywan";
+const SD_HW_ASPECTS = ["9:16", "16:9", "1:1", "3:4", "4:3", "21:9"];
 const GROK_ASPECTS = ["9:16", "16:9", "1:1", "3:4", "4:3", "2:3", "3:2"];
 /** Grok reference mode (reference_images_to_video) fails on ToAPIs below 4 s — measured 2026-12-11. */
 export const GROK_REF_MIN_SECONDS = 4;
@@ -53,8 +66,10 @@ async function p10Config(): Promise<{ base: string; key: string }> {
 }
 
 /** Which ToAPIs model a cascade model id maps to (null = not served on p10). */
-export function p10ModelFor(model: string | undefined): "omni" | "grok" | "veo-lite" | "muse" | null {
+export function p10ModelFor(model: string | undefined): "omni" | "grok" | "veo-lite" | "muse" | "seedance" | "happywan" | null {
   const m = String(model || "").toLowerCase();
+  if (m.includes("happywan")) return "happywan";
+  if (m.includes("seedance")) return "seedance";
   if (m.includes("muse")) return "muse";
   if (m.includes("veo3.1-lite") || m.includes("goyang")) return "veo-lite";
   if (m.includes("grok")) return "grok";
@@ -98,7 +113,7 @@ export async function p10CreateVideo(input: {
   const { base, key } = await p10Config();
   if (!key) return { ok: false, error: "P10 key not configured", provider: "p10" };
   const kind = p10ModelFor(input.model);
-  if (!kind) return { ok: false, error: `P10 serves only Omni 1.2, Grok 1.5, Veo 3.1 Lite and Muse, not "${input.model}"`, provider: "p10" };
+  if (!kind) return { ok: false, error: `P10 serves only Omni 1.2, Grok 1.5, Seedance 2.5 Flash, HappyWan, Veo 3.1 Lite and Muse, not "${input.model}"`, provider: "p10" };
   if (input.refVideoUrl) return { ok: false, error: "P10 does not accept a reference video", provider: "p10" };
 
   const refs = (input.imageUrls || []).filter((u) => typeof u === "string" && /^https?:\/\//i.test(u.trim())).map((u) => u.trim());
@@ -106,12 +121,54 @@ export async function p10CreateVideo(input: {
   const aspect = input.aspectRatio === "16:9" ? "16:9" : "9:16";
   // Grok takes more shapes than the 16:9 / 9:16 pair the others accept (21:9 left out: reference mode refuses it).
   const grokAspect = GROK_ASPECTS.includes(String(input.aspectRatio)) ? String(input.aspectRatio) : aspect;
+  const sdHwAspect = SD_HW_ASPECTS.includes(String(input.aspectRatio)) ? String(input.aspectRatio) : aspect;
   const reqDur = Math.round(Number(input.durationMode));
   const prompt = String(input.prompt || "").slice(0, 4000);
 
   let path: string;
   let body: Record<string, any>;
-  if (kind === "muse") {
+  if (kind === "seedance") {
+    path = "/v1/videos/generations";
+    body = {
+      model: P10_SEEDANCE_MODEL,
+      prompt,
+      duration: Number.isFinite(reqDur) && reqDur >= 4 && reqDur <= 15 ? reqDur : 5,
+      resolution: "720p",
+      generate_audio: true,
+      aspect_ratio: sdHwAspect,
+    };
+    if (refs.length && mode === "frame") {
+      // Frame tasks must say "adaptive" (= the photo's shape), so the photos are fitted to the chosen shape first.
+      const { fitFrameToAspect } = await import("@/lib/frame-fit");
+      body.aspect_ratio = "adaptive";
+      body.image_with_roles = [{ url: await fitFrameToAspect(refs[0], sdHwAspect), role: "first_frame" }];
+      if (refs[1]) body.image_with_roles.push({ url: await fitFrameToAspect(refs[1], sdHwAspect), role: "last_frame" });
+    } else if (refs.length && mode !== "text") {
+      body.image_with_roles = refs.slice(0, 9).map((url) => ({ url, role: "reference_image" }));
+    }
+  } else if (kind === "happywan") {
+    path = "/v1/videos/generations";
+    body = {
+      model: P10_HAPPYWAN_MODEL,
+      prompt,
+      duration: Number.isFinite(reqDur) && reqDur >= 2 && reqDur <= 15 ? reqDur : 5,
+      resolution: "720p", // its default is 1080p = double the price
+      audio: true,
+      ratio: sdHwAspect,
+    };
+    if (refs.length && mode === "frame") {
+      const { fitFrameToAspect } = await import("@/lib/frame-fit");
+      body.ratio = "adaptive";
+      body.reference_task_type = "auto";
+      body.image_with_roles = [{ url: await fitFrameToAspect(refs[0], sdHwAspect), role: "first_frame" }];
+      if (refs[1]) body.image_with_roles.push({ url: await fitFrameToAspect(refs[1], sdHwAspect), role: "last_frame" });
+    } else if (refs.length && mode !== "text") {
+      body.reference_task_type = "reference";
+      body.reference_images = refs.slice(0, 9);
+    } else {
+      body.reference_task_type = "auto";
+    }
+  } else if (kind === "muse") {
     // Goyang product route: references only — image 1 is the start frame the prompt pins the framing to.
     if (!refs.length) return { ok: false, error: "Goyang needs a start frame image", provider: "p10" };
     path = "/v1/videos/generations";
@@ -202,7 +259,10 @@ export async function p10GetStatus(taskId: string): Promise<P10StatusResult> {
   const st = String(d.status).toLowerCase();
   if (st === "completed" || st === "succeeded" || st === "success") {
     const item = Array.isArray(d?.result?.data) ? d.result.data[0] : null;
-    const url = item?.url || item?.fallback_url || d?.video_url || d?.url || "";
+    // Seedance answers url = the upstream's 24-hour China link and fallback_url = ToAPIs' own 30-day copy → take
+    // whichever is on ToAPIs' own host first.
+    const own = [item?.url, item?.fallback_url].find((u) => typeof u === "string" && /toapis/i.test(u));
+    const url = own || item?.url || item?.fallback_url || d?.video_url || d?.url || "";
     if (!url) return { status: "failed", error: "P10 completed but returned no video url", raw: d };
     return { status: "succeeded", outputUrl: String(url), raw: d };
   }

@@ -227,6 +227,7 @@ export default function AdminUsage() {
     let grok = 0;
     let sora = 0;
     let seedance = 0;
+    let happywan = 0;
     let story = 0;
     let image = 0;
     let gemini = 0;
@@ -258,6 +259,9 @@ export default function AdminUsage() {
         rawType.startsWith("fairytale")
       ) {
         story++;
+      } else if (modelChoice === "happywan" || modelStr.includes("happywan")) {
+        // HappyWan (Original Video, ToAPIs — 2026-12-12).
+        happywan++;
       } else if (
         rawTab === "seedance" ||
         modelStr.includes("seedance")
@@ -309,7 +313,7 @@ export default function AdminUsage() {
         veo++;
       }
     }
-    return { veo, grok, sora, seedance, story, image, gemini, geminiFlash, motion };
+    return { veo, grok, sora, seedance, happywan, story, image, gemini, geminiFlash, motion };
   }, [generationRows]);
 
   return (
@@ -667,7 +671,8 @@ export default function AdminUsage() {
                   { label: "Grok Videos", value: videoBreakdown.grok, tone: "rgba(99,102,241,0.18)", fg: "#6366f1", sub: "Grok (latest) — Original Video + Auto/Dialog UGC + Cinema" },
                   { label: "GeminiOmni", value: videoBreakdown.gemini, tone: "rgba(6,182,212,0.18)", fg: "#06b6d4", sub: "Original Video (Gemini) + Auto Content Gemini" },
                   { label: "Omni Flash", value: videoBreakdown.geminiFlash, tone: "rgba(34,211,238,0.18)", fg: "#22d3ee", sub: "Original Video (Gemini Omni Flash 1.1)" },
-                  { label: "Seedance", value: videoBreakdown.seedance, tone: "rgba(244,114,182,0.18)", fg: "#ec4899", sub: "Original Video / Cinema Seedance + Auto Content" },
+                  { label: "Seedance", value: videoBreakdown.seedance, tone: "rgba(244,114,182,0.18)", fg: "#ec4899", sub: "Original Video (Seedance 2.5 Flash) + older Seedance" },
+                  { label: "HappyWan", value: videoBreakdown.happywan, tone: "rgba(16,185,129,0.18)", fg: "#10b981", sub: "Original Video (HappyWan)" },
                   { label: "Motion", value: videoBreakdown.motion, tone: "rgba(167,139,250,0.18)", fg: "#a78bfa", sub: "Motion tab — Buat Iklan + Edit Video" },
                 ].map((b) => (
                   <div
@@ -896,6 +901,8 @@ export default function AdminUsage() {
                               style = { label: "GROK",     bg: "rgba(99,102,241,0.12)",  fg: "#6366f1", bd: "rgba(99,102,241,0.3)" };
                             } else if (modelStr.includes("seedance")) {
                               style = { label: "SEEDANCE", bg: "rgba(244,114,182,0.12)", fg: "#ec4899", bd: "rgba(244,114,182,0.3)" };
+                            } else if (modelStr.includes("happywan")) {
+                              style = { label: "HAPPYWAN", bg: "rgba(16,185,129,0.12)", fg: "#10b981", bd: "rgba(16,185,129,0.3)" };
                             } else if (modelStr.includes("veo")) {
                               style = { label: "VEO 3.1",  bg: "rgba(34,197,94,0.12)",   fg: "#16a34a", bd: "rgba(34,197,94,0.3)" };
                             }

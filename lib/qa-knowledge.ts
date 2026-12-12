@@ -1075,41 +1075,32 @@ Use this tab to produce 5-20 affiliate videos per session — perfect for testin
 === TAB 04: ORIGINAL VIDEO ===
 Power-user raw video generator. Prompt is sent 100% VERBATIM — no auto-locks, no framework templates, no AI rewriting. Cascade fallback + history + deduct-on-success all work like other tabs, but the prompt control is full-manual.
 
-Use this when you want to write the exact Veo/Sora prompt yourself or have a specific cinematic vision the framework-based tabs can't deliver.
-
-**Visible providers** (chip picker at top):
-1. **🎬 Veo 3.1** (gold) — talking-head specialist, fixed 8s, modes: text / start-frame / multi-ref.
-2. **⚡ Sora 2** (green) — cinematic with native audio, 8s or 12s, modes: text / start-frame. Single image only. ⚠️ Real portrait photos often fail — use AI-generated images.
-3. **🔷 GeminiOmni** (blue) — fixed 10s, 1080p, modes: text / multi-ref ingredient.
-4. **⚡ Grok 1.5** (orange) — Grok Imagine Video 1.5 Preview, frame-only (single image MANDATORY), duration 1-15s slider, aspect ratios: 1:1 / 2:3 / 3:2 / 9:16 / 16:9, 720p. Animates the reference image based on prompt motion description.
+**Models** (chip picker at top — all run on P10):
+1. **✨ Omni 1.2** (blue) — fixed 15 s, 720p, flat price per video. Shapes 9:16 / 16:9. Modes: References (≤ 2) / Text only / Start + End frame.
+2. **⚡ Grok 1.5** (orange) — 1–15 s slider (References needs at least 4 s), 720p, priced per second. Shapes 9:16 / 16:9 / 1:1 / 3:4 / 4:3 / 2:3 / 3:2. Modes: References (≤ 3) / Text only / Start frame.
+3. **🌸 Seedance 2.5** (pink, Seedance 2.5 Flash) — 4–15 s slider (default 5), 720p, with audio, priced per second. Shapes 9:16 / 16:9 / 1:1 / 3:4 / 4:3 / 21:9. Modes: References (≤ 5) / Text only / Start + End frame.
+4. **🌀 HappyWan** (green) — 2–15 s slider (default 5), 720p, with audio, priced per second. Same shapes and modes as Seedance 2.5.
+5. **🎐 Goyang** (purple) — hand-held product sway, no audio, no face. 2–10 s slider (default 8), one flat price whatever the length. Product photos (1–3) or a TikTok Shop / Shopee link → AI draws the hand holding the product → the clip sways from that frame.
 
 **Image modes**:
-- **Text only**: no image, pure text-to-video. NOT available for Grok 1.5 (image required) or Sora 2 (frame required).
-- **Start frame**: 1 image becomes first frame, video animates from there. Required for Grok 1.5 + Sora 2.
-- **References**: multi-image ingredient mode. Veo + GeminiOmni only.
+- **References (Recommend)**: the photos are a guide for the product / character; the video keeps your chosen shape.
+- **Text only**: no image, pure text-to-video (all models except Goyang).
+- **Start frame**: image 1 becomes the first frame (Omni / Seedance / HappyWan also take an optional End frame). The photo is fitted to the chosen shape, so a landscape photo still gives a 9:16 clip.
 
-**Aspect ratios**: 9:16 + 16:9 always; 1:1 / 2:3 / 3:2 add for Veo + Grok; 1:1 / 3:4 / 4:3 / 21:9 add for Seedance.
+**⚡ Tarik Info (TikTok link)**: in References or Start frame mode, paste a TikTok Shop / Shopee product link and press ⚡ Tarik Info — the tab pulls up to 3 product photos into the slots (Start frame: photo 1 only) and adds a "Produk: <name>" line to the prompt (Goyang fills its own product-name field). Check the photos, then Generate.
 
-**Duration**:
-- Veo: fixed 8s.
-- Sora 2: 8s or 12s buttons.
-- GeminiOmni: fixed 10s.
-- Grok 1.5: 1-15s slider, default 10.
+**Price**: the Generate button shows the estimate (~RM…). Per-second models (Grok, Seedance, HappyWan) = rate × seconds; Omni and Goyang are flat. Charged only when the video succeeds.
 
 **SOP — first Original Video clip**:
-1. Pick provider chip (Veo / Sora 2 / GeminiOmni / Grok 1.5).
-2. Pick image mode based on provider's capability.
-3. Upload start frame / references depending on mode.
-4. Write prompt — be specific about camera, lighting, action, dialogue (if any).
-5. Pick aspect ratio + duration.
-6. Click Generate.
-7. Failed → click Resubmit on the card.
+1. Pick a model chip.
+2. Pick an image mode (References is the default).
+3. Paste a product link → ⚡ Tarik Info, or upload your own photos.
+4. Write the prompt — camera, lighting, action, dialogue (Dialog word-count guide is above the prompt box).
+5. Pick shape + duration.
+6. Click Generate. The job shows as a live card in History.
+7. Failed → the system retries automatically (main + 2 fallbacks); if it still fails, the card shows the error and Resubmit.
 
-**Cascade routing**: each provider has its own slot pool (admin-configured).
-- Veo → video cascade (p6 / p2 / p5).
-- Sora 2 → sora2 cascade (p6 only).
-- GeminiOmni → gemini cascade (p2 / p5).
-- Grok 1.5 → grok cascade (p6 only, model grok-imagine-1.5-preview).
+**Cascade routing**: each model has its own main + fallback pool in Admin → Settings → Cascade (omni, grok, seedance, happywan) — default P10 main + P10 ×2 fallback.
 
 === TAB 05: CLONE PROMPT ===
 Clone an existing successful TikTok video's prompt structure. Paste a competitor's video URL or upload a sample MP4 → AI analyzes the shot composition, dialog pacing, framework → regenerates a Malay-language version with YOUR product.

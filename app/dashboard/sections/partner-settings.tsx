@@ -18,7 +18,8 @@ const RATE_META: { key: string; label: string; unit: string }[] = [
   { key: "gpt_image", label: "GPT Image (image)", unit: "/ gambar" },
   { key: "veo", label: "Veo (video)", unit: "/ 8s" },
   { key: "grok", label: "Grok Imagine (video)", unit: "/ saat" },
-  { key: "seedance", label: "Seedance (video)", unit: "/ saat" },
+  { key: "seedance", label: "Seedance 2.5 Flash (video)", unit: "/ saat" },
+  { key: "happywan", label: "HappyWan (video)", unit: "/ saat" },
   { key: "gemini", label: "GeminiOmni (video)", unit: "/ 10s" },
   // Motion (Buat Iklan + Edit Video) — per SECOND of output video.
   { key: "motion", label: "Motion (video)", unit: "/ saat" },

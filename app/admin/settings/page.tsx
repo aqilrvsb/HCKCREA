@@ -137,6 +137,7 @@ export default function AdminSettings() {
   const [rateGrok, setRateGrok] = useState("");
   const [rateSora2, setRateSora2] = useState("");
   const [rateSeedance, setRateSeedance] = useState("");
+  const [rateHappyWan, setRateHappyWan] = useState("");
   // GeminiOmni flat per-10s-video rate. Stored as
   // app_settings.rate_gemini = { per_video_10s: number }. /api/gemini/rate
   // serves this to the Original Video tab's GeminiOmni cost preview.
@@ -262,7 +263,12 @@ export default function AdminSettings() {
   const [seedanceFallbackCount, setSeedanceFallbackCount] = useState(10);
   const [seedanceMainSlots, setSeedanceMainSlots] = useState<SlotV[]>([]);
   const [seedanceFallbackSlots, setSeedanceFallbackSlots] = useState<SlotV[]>([]);
-  const [savingMfSlots, setSavingMfSlots] = useState<"video" | "image" | "grok" | "cinema" | "sora2" | "gemini" | "gemini-flash" | "seedance" | null>(null);
+  // HappyWan (2026-12-12) — own cascade pool, ToAPIs only.
+  const [happywanMainCount, setHappywanMainCount] = useState(10);
+  const [happywanFallbackCount, setHappywanFallbackCount] = useState(10);
+  const [happywanMainSlots, setHappywanMainSlots] = useState<SlotV[]>([]);
+  const [happywanFallbackSlots, setHappywanFallbackSlots] = useState<SlotV[]>([]);
+  const [savingMfSlots, setSavingMfSlots] = useState<"video" | "image" | "grok" | "cinema" | "sora2" | "gemini" | "gemini-flash" | "seedance" | "happywan" | null>(null);
   const [mfSlotsMsg, setMfSlotsMsg] = useState<string | null>(null);
 
   // Per-feature model overrides — cascade with main + fallback. Admin
@@ -464,6 +470,7 @@ export default function AdminSettings() {
         if (row.key === "rate_gemini_flash") setRateGeminiFlash(fmt(row.value?.per_second));
         if (row.key === "rate_motion") setRateMotion(fmt(row.value?.per_second));
         if (row.key === "rate_seedance") setRateSeedance(fmt(row.value?.per_second));
+        if (row.key === "rate_happywan") setRateHappyWan(fmt(row.value?.per_second));
         if (row.key === "fairytale_image_model") {
           setStorytellingModel(String(row.value?.model || ""));
         }
@@ -746,13 +753,32 @@ export default function AdminSettings() {
           const cnt = (list.find((r) => r.key === "seedance_fallback_count")?.value?.count) || 10;
           setSeedanceFallbackSlots(fitArr<SlotV>(arr, cnt, allowedV));
         }
+        // HappyWan cascade
+        if (row.key === "happywan_main_count") {
+          const n = Number(row.value?.count);
+          if (Number.isFinite(n) && n >= 1) setHappywanMainCount(Math.floor(n));
+        }
+        if (row.key === "happywan_fallback_count") {
+          const n = Number(row.value?.count);
+          if (Number.isFinite(n) && n >= 1) setHappywanFallbackCount(Math.floor(n));
+        }
+        if (row.key === "happywan_main_slots") {
+          const arr = Array.isArray(row.value?.slots) ? row.value.slots : [];
+          const cnt = (list.find((r) => r.key === "happywan_main_count")?.value?.count) || 10;
+          setHappywanMainSlots(fitArr<SlotV>(arr, cnt, allowedV));
+        }
+        if (row.key === "happywan_fallback_slots") {
+          const arr = Array.isArray(row.value?.slots) ? row.value.slots : [];
+          const cnt = (list.find((r) => r.key === "happywan_fallback_count")?.value?.count) || 10;
+          setHappywanFallbackSlots(fitArr<SlotV>(arr, cnt, allowedV));
+        }
       }
     } finally {
       setLoading(false);
     }
   }
 
-  async function saveMainFallback(asset: "video" | "image" | "grok" | "cinema" | "sora2" | "gemini" | "gemini-flash" | "seedance") {
+  async function saveMainFallback(asset: "video" | "image" | "grok" | "cinema" | "sora2" | "gemini" | "gemini-flash" | "seedance" | "happywan") {
     setSavingMfSlots(asset);
     setMfSlotsMsg(null);
     try {
@@ -764,6 +790,7 @@ export default function AdminSettings() {
         : asset === "gemini" ? geminiMainCount
         : asset === "gemini-flash" ? geminiFlashMainCount
         : asset === "seedance" ? seedanceMainCount
+        : asset === "happywan" ? happywanMainCount
         : cinemaMainCount;
       const fbCount =
         asset === "video" ? videoFallbackCount
@@ -773,6 +800,7 @@ export default function AdminSettings() {
         : asset === "gemini" ? geminiFallbackCount
         : asset === "gemini-flash" ? geminiFlashFallbackCount
         : asset === "seedance" ? seedanceFallbackCount
+        : asset === "happywan" ? happywanFallbackCount
         : cinemaFallbackCount;
       const main =
         asset === "video" ? videoMainSlots
@@ -782,6 +810,7 @@ export default function AdminSettings() {
         : asset === "gemini" ? geminiMainSlots
         : asset === "gemini-flash" ? geminiFlashMainSlots
         : asset === "seedance" ? seedanceMainSlots
+        : asset === "happywan" ? happywanMainSlots
         : cinemaMainSlots;
       const fb =
         asset === "video" ? videoFallbackSlots
@@ -791,6 +820,7 @@ export default function AdminSettings() {
         : asset === "gemini" ? geminiFallbackSlots
         : asset === "gemini-flash" ? geminiFlashFallbackSlots
         : asset === "seedance" ? seedanceFallbackSlots
+        : asset === "happywan" ? happywanFallbackSlots
         : cinemaFallbackSlots;
       const calls = [
         { key: `${asset}_main_count`, value: { count: mainCount } },
@@ -899,7 +929,15 @@ export default function AdminSettings() {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             key: "rate_seedance",
-            value: { per_second: num(rateSeedance, 0.40) },
+            value: { per_second: num(rateSeedance, 0.80) },
+          }),
+        }),
+        fetch("/api/admin/settings", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            key: "rate_happywan",
+            value: { per_second: num(rateHappyWan, 0.45) },
           }),
         }),
       ]);
@@ -1523,6 +1561,7 @@ export default function AdminSettings() {
     "rate_veo",
     "rate_grok",
     "rate_seedance",
+    "rate_happywan",
     "seedance_rate",
     "cinema_rate_per_sec",
     // Sora 2 rate — exposed via the dedicated "Model Pricing" card above.
@@ -1567,6 +1606,8 @@ export default function AdminSettings() {
     "gemini-flash_fallback_counter",
     "seedance_rotation_counter",
     "seedance_fallback_counter",
+    "happywan_rotation_counter",
+    "happywan_fallback_counter",
     "image_rotation_counter",
     "image_fallback_counter",
     "last_auto_resubmit_run",
@@ -1652,6 +1693,10 @@ export default function AdminSettings() {
     "seedance_main_slots",
     "seedance_fallback_count",
     "seedance_fallback_slots",
+    "happywan_main_count",
+    "happywan_main_slots",
+    "happywan_fallback_count",
+    "happywan_fallback_slots",
   ]);
 
   const grouped = useMemo(() => {
@@ -1686,7 +1731,7 @@ export default function AdminSettings() {
           Admin can grow / shrink each list with + / - buttons. */}
       {(() => {
         const assets: Array<{
-          asset: "video" | "image" | "grok" | "cinema" | "sora2" | "gemini" | "gemini-flash" | "seedance";
+          asset: "video" | "image" | "grok" | "cinema" | "sora2" | "gemini" | "gemini-flash" | "seedance" | "happywan";
           color: string;
           options: { value: string; label: string }[];
           mainCount: number;
@@ -1899,14 +1944,13 @@ export default function AdminSettings() {
             setFbSlots: (s) => setGeminiFlashFallbackSlots(s as SlotV[]),
           },
           {
-            // Seedance 2.0 cascade — split out of `cinema` (2026-07-15) so
-            // Seedance rotates independently of the Cinema tab. P6 (APIPod)
-            // resolves seedance-2.0-fast-{t2v,i2v,r2v}, P1 (GeminiGen)
-            // resolves seedance-2-omni, P2 (Crun) bytedance/seedance2-0-fast-*.
+            // Seedance cascade — Original Video's Seedance 2.5 Flash runs on P10 (ToAPIs) since 2026-12-12; the
+            // other slots serve older Seedance variants (P7 2.0 mini, P6 2.0 mini lite, P2 2.0 fast).
             asset: "seedance",
             color: "#f43f5e", // rose — matches the Seedance chip theme
             options: [
-              { value: "p7", label: "P7 — PixelByte (Seedance, NO face filter) ★" },
+              { value: "p10", label: "P10 — ToAPIs (Seedance 2.5 Flash) ★" },
+              { value: "p7", label: "P7 — PixelByte (Seedance 2.0 mini, NO face filter)" },
               { value: "p1", label: "P1 — GeminiGen" },
               { value: "p2-a", label: "P2 — Crun (key A)" },
               { value: "p2-b", label: "P2 — Crun (key B)" },
@@ -1929,6 +1973,23 @@ export default function AdminSettings() {
             setMainSlots: (s) => setSeedanceMainSlots(s as SlotV[]),
             fbSlots: seedanceFallbackSlots,
             setFbSlots: (s) => setSeedanceFallbackSlots(s as SlotV[]),
+          },
+          {
+            // HappyWan (Original Video, 2026-12-12) — only ToAPIs sells it.
+            asset: "happywan",
+            color: "#10b981", // emerald — matches the HappyWan chip theme
+            options: [
+              { value: "p10", label: "P10 — ToAPIs (HappyWan) ★" },
+              { value: "none", label: "— None —" },
+            ],
+            mainCount: happywanMainCount,
+            setMainCount: setHappywanMainCount,
+            fbCount: happywanFallbackCount,
+            setFbCount: setHappywanFallbackCount,
+            mainSlots: happywanMainSlots,
+            setMainSlots: (s) => setHappywanMainSlots(s as SlotV[]),
+            fbSlots: happywanFallbackSlots,
+            setFbSlots: (s) => setHappywanFallbackSlots(s as SlotV[]),
           },
         ];
         return (
@@ -2236,7 +2297,7 @@ export default function AdminSettings() {
           </div>
           <div>
             <label className="block text-xs font-mono uppercase tracking-wider text-[var(--color-text-muted)] font-bold mb-1.5 flex items-center gap-1.5">
-              <Film className="w-3.5 h-3.5" /> Seedance <span className="text-[10px] font-normal text-[var(--color-text-muted)]">(Cinema) / second</span>
+              <Film className="w-3.5 h-3.5" /> Seedance 2.5 Flash <span className="text-[10px] font-normal text-[var(--color-text-muted)]">/ second (cost ≈ RM0.63)</span>
             </label>
             <div className="relative">
               <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs font-bold text-[var(--color-text-muted)]">RM</span>
@@ -2247,7 +2308,24 @@ export default function AdminSettings() {
                 value={rateSeedance}
                 onChange={(e) => setRateSeedance(e.target.value)}
                 className="input !pl-10"
-                placeholder="0.40"
+                placeholder="0.80"
+              />
+            </div>
+          </div>
+          <div>
+            <label className="block text-xs font-mono uppercase tracking-wider text-[var(--color-text-muted)] font-bold mb-1.5 flex items-center gap-1.5">
+              <Film className="w-3.5 h-3.5" /> HappyWan <span className="text-[10px] font-normal text-[var(--color-text-muted)]">/ second (cost ≈ RM0.33)</span>
+            </label>
+            <div className="relative">
+              <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs font-bold text-[var(--color-text-muted)]">RM</span>
+              <input
+                type="number"
+                min="0"
+                step="0.01"
+                value={rateHappyWan}
+                onChange={(e) => setRateHappyWan(e.target.value)}
+                className="input !pl-10"
+                placeholder="0.45"
               />
             </div>
           </div>
