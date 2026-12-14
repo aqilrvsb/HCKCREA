@@ -151,7 +151,8 @@ async function splitLong(row: SplitRow, durationSec: number) {
   }
   const { error: upErr } = await admin.from("history").update({
     prompt: label(1).slice(0, 200),
-    metadata: { ...meta, split: { group: row.id, part: 1, of: n, start: 0, end: plan[0].end, name: label(1) } },
+    // the card's title while it runs (source.name) says which part it is, like the other parts' cards
+    metadata: { ...meta, source: { ...(meta.source || {}), name: label(1) }, split: { group: row.id, part: 1, of: n, start: 0, end: plan[0].end, name: label(1) } },
   }).eq("id", row.id).eq("status", "pending");
   if (upErr) return NextResponse.json({ ok: false, error: upErr.message }, { status: 500 });
   return NextResponse.json({ ok: true, parts });
