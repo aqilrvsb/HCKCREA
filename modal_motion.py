@@ -3400,10 +3400,11 @@ def run_job(payload: dict) -> dict:
 # workspace runs ≤ 10 GPUs at once — 2 per analysis — so a full batch waits in Modal's GPU queue. Same body as run_job
 # (.local), with a 60-min ceiling instead of 40 and its own cap, so renders keep theirs (RENDER_STALE_MS = 50 min).
 # 45 = several clients' 10 each, inside the 250-container workspace limit next to run_job 50 + chunks 130.
+# 2 h since 2026-12-14: part 1 of a long (split) source also downloads the whole video and hands the other parts out.
 MAX_ANALYSES = 45
 
 
-@app.function(image=hf_render_image, cpu=(1.0, 8.0), memory=(4096, 16384), timeout=3600, secrets=SECRETS,
+@app.function(image=hf_render_image, cpu=(1.0, 8.0), memory=(4096, 16384), timeout=7200, secrets=SECRETS,
               volumes={JOBS_ROOT: JOBS}, scaledown_window=IDLE_JOB, max_containers=MAX_ANALYSES)
 def analyze_job(payload: dict) -> dict:
     return run_job.local(payload)
@@ -3414,7 +3415,12 @@ def analyze_job(payload: dict) -> dict:
 # then the director (Sonnet 5.5, /api/clipper/plan on Vercel) picks the clips. "clip": one chosen clip — the
 # segment is fetched, reframed to 9:16 around the speaker (shot by shot), transcribed word by word, and handed to
 # the Edit Video pipeline (voice clean-up, face-safe captions, HyperFrames render) like any Motion edit.
-CLIP_MAX_SOURCE_SEC = 4 * 3600
+# One analysis reads at most CLIP_PART_MAX_SEC (the GPU audio engine's and the director's proven size). A longer LIVE /
+# Drive / uploaded video — up to CLIP_MAX_SOURCE_SEC — is split into parts on fee-block edges, each analysed as its own
+# card ("Bahagian k/n") at the same time (owner 2026-12-14: a client's 8-hour LIVE). YouTube stays at one part.
+# Mirrors CLIP_PART_MAX_SEC / CLIP_SOURCE_MAX_SEC in lib/clipper.ts.
+CLIP_PART_MAX_SEC = 4 * 3600
+CLIP_MAX_SOURCE_SEC = 10 * 3600
 YUNET_MODEL = "/models/yunet.onnx"
 YT_ID = re.compile(r"(?:youtube\.com/(?:watch\?(?:.*&)?v=|shorts/|live/|embed/)|youtu\.be/)([A-Za-z0-9_-]{11})")
 GD_ID = re.compile(r"(?:/file/d/|[?&]id=|/open\?id=)([A-Za-z0-9_-]{20,})")
@@ -3959,7 +3965,7 @@ def _yt_audio(url: str, d: Path) -> Path:
     return got[0]
 
 
-GDRIVE_MAX = 12 * 1024 ** 3  # a 3-hour 1080p recording is ~3–8 GB
+GDRIVE_MAX = 20 * 1024 ** 3  # a 3-hour 1080p recording is ~3–8 GB; a 10-hour LIVE ~12–15 GB (split into parts)
 
 
 def _hls_download(url: str, dest: Path, workers: int = 16) -> Path:
@@ -4012,8 +4018,8 @@ def _hls_download(url: str, dest: Path, workers: int = 16) -> Path:
             out_lines.append(ln)
     if not jobs:
         raise RuntimeError("Link LIVE tiada video.")
-    if total > CLIP_MAX_SOURCE_SEC:
-        raise RuntimeError("LIVE terlalu panjang (maks 4 jam).")
+    if total > CLIP_MAX_SOURCE_SEC + 300:
+        raise RuntimeError("LIVE terlalu panjang (maks 10 jam).")
 
     def get(job):
         u, f = job
@@ -4076,7 +4082,7 @@ def _gdrive_download(url: str, dest: Path) -> Path:
             for chunk in r.iter_content(8 << 20):
                 n += len(chunk)
                 if n > GDRIVE_MAX:
-                    raise RuntimeError("Fail Google Drive terlalu besar (maks 12GB).")
+                    raise RuntimeError("Fail Google Drive terlalu besar (maks 20GB).")
                 f.write(chunk)
         if n > 500_000:
             print(f"gdrive: {n / 1024 ** 2:.0f} MB", flush=True)
@@ -4345,7 +4351,105 @@ def _clip_fee(p: dict, dur: float) -> None:
     print(f"fee: {j.get('blocks')} block(s), RM{j.get('fee')}" if j.get("ok") else f"fee check: {str(j)[:200]}", flush=True)
 
 
+def _clip_split(p: dict, dur: float) -> list:
+    """A source longer than one analysis: PeningLab cuts it on fee-block edges and makes a card for every other part
+    (/api/clipper/plan, phase "split"). Returns [{part, start, end, history_id, plan_token?, name, skip?}]; part 1 is
+    this job's own."""
+    import requests
+    if dur > CLIP_MAX_SOURCE_SEC + 300:
+        raise RuntimeError("Video terlalu panjang (maks 10 jam).")
+    try:
+        r = requests.post(p["plan_url"], json={"history_id": p.get("history_id"), "token": p["plan_token"], "phase": "split",
+                                               "duration": round(float(dur), 1)}, timeout=90)
+        j = r.json()
+    except Exception as e:  # noqa: BLE001
+        raise RuntimeError(f"Tak dapat pecahkan video panjang — cuba lagi. ({str(e)[:120]})")
+    parts = j.get("parts") or []
+    if not (j.get("ok") and parts):
+        raise RuntimeError(str(j.get("error") or "Tak dapat pecahkan video panjang — cuba lagi.")[:300])
+    print(f"split: {len(parts)} parts — " + ", ".join(f"{float(x['start']) / 3600:.2f}–{float(x['end']) / 3600:.2f} h" for x in parts), flush=True)
+    return parts
+
+
+def _clip_cut(src: str, start: float, end: float, out: Path) -> Path:
+    """[start, end) of a video, copied (no re-encode) — from the keyframe at / just before start."""
+    cmd = ["ffmpeg", "-v", "error", "-y"]
+    if start > 0:
+        cmd += ["-ss", f"{start:.2f}"]
+    _run(cmd + ["-i", src, "-t", f"{end - start:.2f}", "-c", "copy", "-avoid_negative_ts", "make_zero",
+                "-movflags", "+faststart", str(out)], "split cut", 1800)
+    return out
+
+
+def _clip_parts_start(p: dict, parts: list, src: str, box: dict) -> None:
+    """Parts 2…n of a split source, in the background while part 1 is analysed here: each is cut, saved to B2 and
+    started as its own analysis (analyze_job, same workspace) on its own card — reported with the part's own token, so
+    its card follows that call. A part that can't be prepared is failed on its card (its fee given back)."""
+    import requests
+    from concurrent.futures import ThreadPoolExecutor
+    uid = str(p.get("user_id") or "anon")
+    heat = list(p.get("live_heat") or [])
+    base = {k: v for k, v in p.items() if k not in ("live_heat", "yt_auth", "live", "source", "history_id", "plan_token")}
+    todo = [x for x in parts if int(x.get("part") or 0) >= 2 and not x.get("skip") and x.get("plan_token") and x.get("history_id")]
+    if not todo:
+        return
+    work = Path(tempfile.mkdtemp(prefix="split_"))
+    box["dirs"].append(work)
+
+    def report(pt: dict, phase: str, **kw) -> None:
+        for attempt in range(3):
+            try:
+                r = requests.post(p["plan_url"], json={"history_id": pt["history_id"], "token": pt["plan_token"], "phase": phase, **kw}, timeout=60)
+                if r.status_code < 500:
+                    return
+            except Exception as e:  # noqa: BLE001
+                print(f"split: part {pt.get('part')} report failed:", str(e)[:200], flush=True)
+            time.sleep(3 + attempt * 5)
+
+    def one(pt: dict) -> None:
+        s, e = float(pt["start"]), float(pt["end"])
+        f = work / f"part{int(pt['part'])}.mp4"
+        try:
+            _clip_cut(src, s, e, f)
+            url = _upload_b2(f, f"users/{uid}/clipper/{pt['history_id']}-source.mp4", "video/mp4")
+            f.unlink(missing_ok=True)
+            job = {**base, "flow": "clip-analyze", "history_id": pt["history_id"], "plan_token": pt["plan_token"],
+                   "source": {"type": "upload", "url": url, "name": str(pt.get("name") or "Video")[:160]}}
+            ph = [{**h, "start": round(float(h["start"]) - s, 1), "end": round(float(h["end"]) - s, 1)}
+                  for h in heat if s <= float(h["start"]) < e]
+            if ph:  # a recorded LIVE's own engagement, on this part's timeline
+                job["live_heat"] = ph
+            call = analyze_job.spawn(job)
+            report(pt, "split_started", call_id=call.object_id, url=url)
+            print(f"split: part {pt['part']} ({s / 3600:.2f}–{e / 3600:.2f} h) started as {call.object_id}", flush=True)
+        except Exception as ex:  # noqa: BLE001
+            f.unlink(missing_ok=True)
+            print(f"split: part {pt['part']} failed:", str(ex)[:300], flush=True)
+            report(pt, "split_failed", error=str(ex)[:200])
+
+    def run() -> None:
+        with ThreadPoolExecutor(2) as ex:
+            list(ex.map(one, todo))
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    box["threads"].append(t)
+
+
 def _clip_analyze(p: dict, d: Path) -> dict:
+    """The analysis; when the source was split, the other parts are all started (or failed on their cards) before
+    this job ends, and the work files go."""
+    import shutil
+    box: dict = {"threads": [], "dirs": []}
+    try:
+        return _clip_analyze_run(p, d, box)
+    finally:
+        for t in box["threads"]:
+            t.join(timeout=3000)
+        for x in box["dirs"]:
+            shutil.rmtree(x, ignore_errors=True)
+
+
+def _clip_analyze_run(p: dict, d: Path, box: dict) -> dict:
     import shutil
     import requests
     src = p.get("source") or {}
@@ -4354,6 +4458,7 @@ def _clip_analyze(p: dict, d: Path) -> dict:
     uid, hid = str(p.get("user_id") or "anon"), str(p.get("history_id") or "job")
     meta = {"source_type": kind}
     lines, lang, heat, cap_src, media_url = [], None, [], "", None
+    part_name, audio_len = None, None  # a split source: this job is part 1 (its name, its length)
     _progress("source", 4)
     if kind == "youtube":
         yi = _yt_call("info", url, {"want": want}, p.get("yt_auth"))
@@ -4361,11 +4466,11 @@ def _clip_analyze(p: dict, d: Path) -> dict:
         if m.get("live"):
             raise RuntimeError("Siaran langsung belum tamat — cuba bila live sudah habis.")
         meta.update(title=m.get("title"), channel=m.get("channel"), duration=float(m.get("duration") or 0), thumb=m.get("thumb"), video_id=m.get("video_id"))
-        if 0 < meta["duration"] <= CLIP_MAX_SOURCE_SEC:
+        if 0 < meta["duration"] <= CLIP_PART_MAX_SEC + 60:
             _clip_fee(p, meta["duration"])  # before the mirror / audio download
         heat = yi.get("heat") or []
         # our own copy of the video for the clip renders, made in the background (renders check it exists first)
-        if 0 < meta["duration"] <= CLIP_MAX_SOURCE_SEC:
+        if 0 < meta["duration"] <= CLIP_PART_MAX_SEC + 60:
             try:
                 mkey = f"users/{uid}/clipper/{hid}-source.mp4"
                 yt_mirror.spawn(url, mkey)
@@ -4386,11 +4491,20 @@ def _clip_analyze(p: dict, d: Path) -> dict:
         if kind in ("gdrive", "tiktok"):
             _progress("download", 6)
             gtmp = Path(tempfile.mkdtemp(prefix="gdrive_"))  # local disk (a 2–3 hour file is GBs)
+            box["dirs"].append(gtmp)
             local = _gdrive_download(url, gtmp / "source.mp4") if kind == "gdrive" else _hls_download(url, gtmp / "source.mp4")
             info = _probe(local)
             if not info.get("w"):
                 raise RuntimeError("Fail Google Drive itu bukan video." if kind == "gdrive" else "Replay LIVE itu tiada video.")
-            if 0 < float(info.get("duration") or 0) <= CLIP_MAX_SOURCE_SEC:
+            full = float(info.get("duration") or 0)
+            if full > CLIP_PART_MAX_SEC + 60:  # longer than one analysis: the other parts go to their own cards
+                _progress("split", 8)
+                parts = _clip_split(p, full)
+                _clip_parts_start(p, parts, str(local), box)
+                part_name = parts[0].get("name")
+                local = _clip_cut(str(local), 0, float(parts[0]["end"]), gtmp / "part1.mp4")
+                info = _probe(local)
+            if 0 < float(info.get("duration") or 0) <= CLIP_PART_MAX_SEC + 60:
                 _clip_fee(p, float(info["duration"]))  # before the B2 copy and the audio engine
             # the clip renders read their segments from a B2 copy: uploaded in the background meanwhile
             media_url = _b2_public_url(f"users/{uid}/clipper/{hid}-source.mp4")
@@ -4408,14 +4522,24 @@ def _clip_analyze(p: dict, d: Path) -> dict:
         elif kind == "upload":
             media_url, src_for_audio = url, url
             info = _probe_url(url)
-            if 0 < float(info.get("duration") or 0) <= CLIP_MAX_SOURCE_SEC:
+            full = float(info.get("duration") or 0)
+            if full > CLIP_PART_MAX_SEC + 60:  # longer than one analysis: this job reads part 1 straight from the file
+                _progress("split", 8)
+                parts = _clip_split(p, full)
+                _clip_parts_start(p, parts, url, box)
+                part_name, audio_len = parts[0].get("name"), float(parts[0]["end"])
+                info = {**info, "duration": audio_len}
+            if 0 < float(info.get("duration") or 0) <= CLIP_PART_MAX_SEC + 60:
                 _clip_fee(p, float(info["duration"]))  # before the audio engine
         else:
             raise RuntimeError("Sumber video tidak dikenali.")
-        meta.update(title=str(src.get("name") or "Video"), channel=None, duration=float(info.get("duration") or 0), thumb=None, video_id=None)
-        wav = _audio16k(src_for_audio, d / "audio16k.wav")
-    if meta["duration"] > CLIP_MAX_SOURCE_SEC:
-        raise RuntimeError("Video terlalu panjang (maks 4 jam).")
+        meta.update(title=str(part_name or src.get("name") or "Video"), channel=None, duration=float(info.get("duration") or 0), thumb=None, video_id=None)
+        if part_name and p.get("live_heat"):  # part 1 keeps its own share of a recorded LIVE's engagement
+            p["live_heat"] = [h for h in p["live_heat"] if float(h["start"]) < meta["duration"]]
+        wav = _audio16k(src_for_audio, d / "audio16k.wav", length=audio_len)
+    if meta["duration"] > CLIP_PART_MAX_SEC + 60:
+        raise RuntimeError("Video YouTube terlalu panjang (maks 4 jam) — muat turun dan guna Google Drive / upload (sampai 10 jam)."
+                           if kind == "youtube" else "Video terlalu panjang (maks 10 jam).")
     # ── the GPU audio engine: who speaks when + laughter / applause / music (+ the transcript when there are no
     # captions: Whisper large-v3-turbo, word-aligned) ──
     eng_path = None
@@ -4514,6 +4638,8 @@ def _clip_analyze(p: dict, d: Path) -> dict:
     if kind in ("gdrive", "tiktok"):
         _progress("save", 92)
         upthread.join(timeout=1800)
+        for t in box["threads"]:  # the other parts are cut from the whole file: they go first
+            t.join(timeout=3000)
         shutil.rmtree(gtmp, ignore_errors=True)
         if not upbox.get("ok"):
             raise RuntimeError(f"Gagal simpan salinan video: {upbox.get('error') or 'masa tamat'}")
@@ -4755,7 +4881,7 @@ def _live_stop_asked(me: str) -> bool:
         return False
 
 
-@app.function(image=yt_image.pip_install("boto3==1.34.0"), cpu=(0.5, 2.0), memory=(1024, 4096), timeout=LIVE_MAX_SEC + 2 * 3600,
+@app.function(image=yt_image.pip_install("boto3==1.34.0"), cpu=(0.5, 2.0), memory=(1024, 4096), timeout=LIVE_MAX_SEC + 3 * 3600,
               secrets=SECRETS, scaledown_window=IDLE_JOB, max_containers=40)
 def clip_live(payload: dict) -> dict:
     import shutil

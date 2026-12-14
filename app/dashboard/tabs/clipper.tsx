@@ -31,6 +31,7 @@ type SrcType = "youtube" | "gdrive" | "upload" | "tiktok" | "tiktoklive";
 const isLivePage = (u: string) => /^(?:https?:\/\/(?:www\.|m\.)?tiktok\.com\/@[\w.-]{2,40}(?:\/live)?\/?(?:[?#].*)?|@[\w.-]{2,40}|https?:\/\/(?:(?:vt|vm)\.tiktok\.com\/[\w-]+|(?:www\.)?tiktok\.com\/t\/[\w-]+|(?:www\.|m\.)?tiktok\.com\/share\/live\/\d+)\/?(?:[?#].*)?)$/i.test(u.trim());
 const LIVE_MINUTES: { m: number; label: string }[] = [
   { m: 15, label: "15 min" }, { m: 30, label: "30 min" }, { m: 60, label: "1 jam" }, { m: 120, label: "2 jam" }, { m: 180, label: "3 jam" }, { m: 240, label: "4 jam" },
+  { m: 360, label: "6 jam" }, { m: 480, label: "8 jam" }, { m: 600, label: "10 jam" },
 ];
 
 // "📌 Ambil link LIVE": a bookmark the client drags to Chrome's bookmark bar once. On a Seller Center LIVE Dashboard
@@ -84,7 +85,7 @@ const inputStyle = { border: `1px solid ${THEME.soft}`, color: "var(--color-text
 const PREFS_KEY = "clipper-studio";
 const STAGE: Record<string, string> = {
   queued: "Dalam giliran", connecting: "Sambung ke LIVE", recording: "Merakam LIVE",
-  source: "Baca video", download: "Muat turun video", upload: "Simpan video", transcript: "Baca transkrip",
+  source: "Baca video", download: "Muat turun video", split: "Pecah video panjang (Bahagian)", upload: "Simpan video", transcript: "Baca transkrip",
   audio: "Muat turun audio", speakers: "Kenal pasti penutur & bunyi", director: "AI director pilih klip viral", vision: "AI tengok klip terbaik",
   save: "Simpan hasil", done: "Siap", failed: "Gagal",
 };
@@ -688,6 +689,7 @@ export default function ClipperTab({ projectId }: { projectId?: string }) {
               </div>
             </div>
             <p className="text-[10px] text-[var(--color-text-muted)]">Bahagian LIVE sebelum anda tekan Analisa tidak termasuk — untuk seluruh LIVE, guna <b>Replay</b> selepas LIVE tamat.</p>
+            <p className="text-[10px] text-[var(--color-text-muted)]">Lebih 4 jam? Rakaman dipecah automatik kepada beberapa <b>Bahagian</b> (maks 4 jam setiap satu) — setiap bahagian dianalisa serentak dan keluar sebagai kad sendiri.</p>
           </div>
         )}
 
@@ -709,7 +711,7 @@ export default function ClipperTab({ projectId }: { projectId?: string }) {
               <li>Kembali ke sini, tampal (<b>Ctrl+V</b>) dalam kotak di bawah, kemudian tekan <b>Analisa</b>.</li>
             </ol>
             <p className="text-[10px] text-[var(--color-text-muted)]">
-              Link sah ~30 hari selepas LIVE. Tak boleh seret?{" "}
+              Link sah ~30 hari selepas LIVE. LIVE sampai 10 jam — lebih 4 jam dipecah automatik kepada beberapa <b>Bahagian</b> (kad sendiri, dianalisa serentak). Tak boleh seret?{" "}
               <button type="button" className="underline font-bold" style={{ color: THEME.primary }}
                 onClick={() => { navigator.clipboard.writeText(LIVE_BOOKMARKLET).then(() => setNotice("Kod butang disalin — klik kanan bookmark bar → Add page → nama \"Ambil link LIVE\", tampal kod dalam URL → Save."), () => undefined); }}>
                 Salin kod butang
@@ -730,7 +732,7 @@ export default function ClipperTab({ projectId }: { projectId?: string }) {
                   : "https://drive.google.com/file/d/…/view"} />
               {link && <button type="button" onClick={() => setLink("")} aria-label="Kosongkan"><X className="w-4 h-4 text-[var(--color-text-muted)]" /></button>}
             </div>
-            {srcType === "gdrive" && <p className="text-[10px] text-[var(--color-text-muted)]">Fail video mesti dikongsi &quot;Anyone with the link&quot; (Share → General access). Sesuai untuk video besar / panjang (sehingga 12GB).</p>}
+            {srcType === "gdrive" && <p className="text-[10px] text-[var(--color-text-muted)]">Fail video mesti dikongsi &quot;Anyone with the link&quot; (Share → General access). Sesuai untuk video besar / panjang (sehingga 20GB, 10 jam — lebih 4 jam dipecah automatik kepada beberapa Bahagian).</p>}
             {yid && (
               // eslint-disable-next-line @next/next/no-img-element
               <img src={`https://i.ytimg.com/vi/${yid}/mqdefault.jpg`} alt="" className="w-48 rounded-lg" style={{ border: "1px solid var(--color-border)" }} />

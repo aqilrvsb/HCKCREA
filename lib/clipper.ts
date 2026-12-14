@@ -59,14 +59,54 @@ export function clipperAnalysisFee(fees: { analysis: number; blockMin: number },
   const blocks = Math.max(1, Math.ceil(Math.max(0, (Number(durationSec) || 0) - 60) / (fees.blockMin * 60)));
   return { blocks, total: Math.round(fees.analysis * blocks * 100) / 100 };
 }
+
+/** One analysis reads at most 4 h (the GPU audio engine's and the director's proven size). A longer LIVE / video —
+ *  up to CLIP_SOURCE_MAX_SEC, 10 h (owner 2026-12-14: a client's 8-hour LIVE) — is split into parts, each analysed
+ *  as its own card ("Bahagian k/n") at the same time. Mirrors CLIP_PART_MAX_SEC / CLIP_MAX_SOURCE_SEC in modal_motion.py. */
+export const CLIP_PART_MAX_SEC = 4 * 3600;
+export const CLIP_SOURCE_MAX_SEC = 10 * 3600;
+
+/** Where a long source is cut: on fee-block edges (whole hours by default), the blocks spread evenly, ≤ 4 h a part —
+ *  so the parts' fees add up to exactly the whole video's fee (10 h → 4 h + 3 h + 3 h = 10 blocks). A source within
+ *  one part (≤ 4 h + the free minute) is not split. */
+export function clipperSplitPlan(fees: { blockMin: number }, durationSec: number): { start: number; end: number }[] {
+  const dur = Math.max(0, Number(durationSec) || 0);
+  if (dur <= CLIP_PART_MAX_SEC + 60) return [{ start: 0, end: dur }];
+  const blockSec = fees.blockMin * 60;
+  if (blockSec > CLIP_PART_MAX_SEC) {
+    // a block longer than a part (an admin setting): equal parts of ≤ 4 h
+    const n = Math.ceil((dur - 60) / CLIP_PART_MAX_SEC);
+    return Array.from({ length: n }, (_, k) => ({ start: Math.round((dur * k) / n), end: k === n - 1 ? dur : Math.round((dur * (k + 1)) / n) }));
+  }
+  const blocks = Math.max(1, Math.ceil((dur - 60) / blockSec));
+  const perPart = Math.max(1, Math.floor(CLIP_PART_MAX_SEC / blockSec));
+  const n = Math.ceil(blocks / perPart);
+  const base = Math.floor(blocks / n), extra = blocks % n;
+  const out: { start: number; end: number }[] = [];
+  let t = 0;
+  for (let k = 0; k < n; k++) {
+    const end = k === n - 1 ? dur : t + (base + (k < extra ? 1 : 0)) * blockSec;
+    out.push({ start: t, end });
+    t = end;
+  }
+  return out;
+}
+
+/** "4:00" style for a part's time range on its card. */
+export function clipHms(sec: number): string {
+  const s = Math.max(0, Math.round(sec));
+  return `${Math.floor(s / 3600)}:${String(Math.floor((s % 3600) / 60)).padStart(2, "0")}`;
+}
 // > run_job's 60-min timeout (modal_motion.py): a full batch of analyses may wait in Modal's GPU queue
 const ANALYSE_STALE_MS = 75 * 60_000;
+// part 1 of a split source also fetches the whole video and hands the other parts out (analyze_job runs ≤ 2 h)
+const SPLIT_STALE_EXTRA_MS = 75 * 60_000;
 
 /** "tiktok" = a LIVE replay (its HLS playlist); "tiktoklive" = a LIVE on now (recorded first, then analysed). */
 export type ClipSourceType = "youtube" | "gdrive" | "upload" | "tiktok" | "tiktoklive";
 
-/** How long a LIVE on now may be recorded (minutes); 240 = the analysis's 4-hour cap. */
-export const LIVE_RECORD_MINUTES = [15, 30, 60, 120, 180, 240] as const;
+/** How long a LIVE on now may be recorded (minutes) — up to 10 h; past 4 h the recording is analysed in parts. */
+export const LIVE_RECORD_MINUTES = [15, 30, 60, 120, 180, 240, 360, 480, 600] as const;
 export function cleanLiveMinutes(raw: unknown): number {
   const n = Math.round(Number(raw));
   return (LIVE_RECORD_MINUTES as readonly number[]).includes(n) ? n : 60;
@@ -762,7 +802,8 @@ export async function settleClipperJob(row: JobRow, pre?: MotionCheck): Promise<
     if (flipped?.length) await giveBack();
   };
   if (!row.task_id) {
-    if (Date.now() - createdMs > 10 * 60_000) {
+    // a part of a split long video waits while part 1's job cuts and uploads it (a 4-hour cut is GBs)
+    if (Date.now() - createdMs > (meta.split ? 40 : 10) * 60_000) {
       await fail("Analisa tidak bermula — cuba lagi.");
       return { state: "settled", status: "failed" };
     }
@@ -772,7 +813,8 @@ export async function settleClipperJob(row: JobRow, pre?: MotionCheck): Promise<
   if (r.status === "running" || r.status === "unknown") {
     // a LIVE on now is recorded first (up to its chosen length), then analysed
     const liveMs = (Number(meta.live?.max_sec) || 0) * 1000;
-    if (Date.now() - createdMs > ANALYSE_STALE_MS + (liveMs ? liveMs + 15 * 60_000 : 0)) {
+    const splitMs = Number(meta.split?.part) === 1 ? SPLIT_STALE_EXTRA_MS : 0;
+    if (Date.now() - createdMs > ANALYSE_STALE_MS + splitMs + (liveMs ? liveMs + 15 * 60_000 : 0)) {
       await fail("Analisa mengambil masa terlalu lama — cuba lagi.");
       return { state: "settled", status: "failed" };
     }
