@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { newPlanToken, tokenMatches } from "@/lib/motion";
 import { withDeadline } from "@/lib/openrouter";
-import { CLIP_SOURCE_MAX_SEC, CLIPPER_JOB_TAB, cleanOptions, clipHms, clipperAnalysisFee, clipperFees, clipperSplitPlan, directClips, type HeatPoint, type Line } from "@/lib/clipper";
+import { CLIP_REPLAY_MAX_SEC, CLIP_SOURCE_MAX_SEC, CLIPPER_JOB_TAB, cleanOptions, clipHms, clipperAnalysisFee, clipperFees, clipperSplitPlan, directClips, type HeatPoint, type Line } from "@/lib/clipper";
 import { refundReserved, reserveCredit } from "@/lib/deduct";
 import { alertAiDown } from "@/lib/ai-down-alert";
 
@@ -10,8 +10,9 @@ import { alertAiDown } from "@/lib/ai-down-alert";
 // row's plan_token (only Modal has it). The master director (model_motion — Sonnet 5.5) picks the clips here,
 // so the admin's model / provider settings apply. { phase: "fee", duration } (earlier in the same job, before the
 // GPU work): the length-based part of the analysis fee — see chargeByLength. { phase: "split", duration }: a source
-// longer than one analysis (4 h, up to 10 h) — the other parts' cards are made here (splitLong); the job then cuts,
-// uploads and starts each part and reports it with { phase: "split_started", call_id, url } (or "split_failed").
+// longer than one analysis (4 h, up to 10 h; a LIVE replay 50 h) — the other parts' cards are made here (splitLong);
+// the job then starts each part (a file's part is cut and uploaded first; a replay's part downloads its own pieces) and
+// reports it with { phase: "split_started", call_id, url } (or "split_failed").
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
@@ -120,7 +121,9 @@ async function splitLong(row: SplitRow, durationSec: number) {
     }
     return NextResponse.json({ ok: true, again: true, parts: parts.sort((a, b) => a.part - b.part) });
   }
-  if (durationSec > CLIP_SOURCE_MAX_SEC + 300) return NextResponse.json({ ok: false, error: "Video terlalu panjang (maks 10 jam)." }, { status: 400 });
+  // a LIVE replay ("tiktok": its parts download their own pieces of the playlist) goes further than a video file
+  const maxSec = meta.source?.type === "tiktok" ? CLIP_REPLAY_MAX_SEC : CLIP_SOURCE_MAX_SEC;
+  if (durationSec > maxSec + 300) return NextResponse.json({ ok: false, error: `Video terlalu panjang (maks ${maxSec / 3600} jam).` }, { status: 400 });
   const fees = await clipperFees();
   const plan = clipperSplitPlan(fees, durationSec);
   const n = plan.length;

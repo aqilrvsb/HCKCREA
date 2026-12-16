@@ -711,7 +711,7 @@ export default function ClipperTab({ projectId }: { projectId?: string }) {
               <li>Kembali ke sini, tampal (<b>Ctrl+V</b>) dalam kotak di bawah, kemudian tekan <b>Analisa</b>.</li>
             </ol>
             <p className="text-[10px] text-[var(--color-text-muted)]">
-              Link sah ~30 hari selepas LIVE. LIVE sampai 10 jam — lebih 4 jam dipecah automatik kepada beberapa <b>Bahagian</b> (kad sendiri, dianalisa serentak). Tak boleh seret?{" "}
+              Link sah ~30 hari selepas LIVE. LIVE sampai 50 jam — lebih 4 jam dipecah automatik kepada beberapa <b>Bahagian</b> (kad sendiri, dianalisa serentak). Tak boleh seret?{" "}
               <button type="button" className="underline font-bold" style={{ color: THEME.primary }}
                 onClick={() => { navigator.clipboard.writeText(LIVE_BOOKMARKLET).then(() => setNotice("Kod butang disalin — klik kanan bookmark bar → Add page → nama \"Ambil link LIVE\", tampal kod dalam URL → Save."), () => undefined); }}>
                 Salin kod butang

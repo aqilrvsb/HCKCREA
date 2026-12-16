@@ -3418,9 +3418,12 @@ def analyze_job(payload: dict) -> dict:
 # One analysis reads at most CLIP_PART_MAX_SEC (the GPU audio engine's and the director's proven size). A longer LIVE /
 # Drive / uploaded video — up to CLIP_MAX_SOURCE_SEC — is split into parts on fee-block edges, each analysed as its own
 # card ("Bahagian k/n") at the same time (owner 2026-12-14: a client's 8-hour LIVE). YouTube stays at one part.
-# Mirrors CLIP_PART_MAX_SEC / CLIP_SOURCE_MAX_SEC in lib/clipper.ts.
+# A TikTok LIVE replay goes to CLIP_REPLAY_MAX_SEC (owner 2026-12-16: a client's 30-hour LIVE → "50 hours"): it is split
+# on its playlist before anything is downloaded, and each part fetches only its own pieces (50 h ≈ 13 parts, ~75 GB).
+# Mirrors CLIP_PART_MAX_SEC / CLIP_SOURCE_MAX_SEC / CLIP_REPLAY_MAX_SEC in lib/clipper.ts.
 CLIP_PART_MAX_SEC = 4 * 3600
 CLIP_MAX_SOURCE_SEC = 10 * 3600
+CLIP_REPLAY_MAX_SEC = 50 * 3600
 YUNET_MODEL = "/models/yunet.onnx"
 YT_ID = re.compile(r"(?:youtube\.com/(?:watch\?(?:.*&)?v=|shorts/|live/|embed/)|youtu\.be/)([A-Za-z0-9_-]{11})")
 GD_ID = re.compile(r"(?:/file/d/|[?&]id=|/open\?id=)([A-Za-z0-9_-]{20,})")
@@ -3968,13 +3971,16 @@ def _yt_audio(url: str, d: Path) -> Path:
 GDRIVE_MAX = 20 * 1024 ** 3  # a 3-hour 1080p recording is ~3–8 GB; a 10-hour LIVE ~12–15 GB (split into parts)
 
 
-def _hls_download(url: str, dest: Path, workers: int = 16) -> Path:
+def _hls_piece_tag(t: str) -> bool:
+    """A playlist tag that belongs to the piece after it (not to the playlist's header)."""
+    return t.startswith(("#EXTINF:", "#EXT-X-PROGRAM-DATE-TIME", "#EXT-X-BYTERANGE")) or t == "#EXT-X-DISCONTINUITY"
+
+
+def _hls_list(url: str) -> dict:
     """A TikTok LIVE replay (Seller Center → LIVE Dashboard → Replay: an HLS playlist of ~6 s .ts pieces, signed links that
-    need no login) → one MP4. The pieces come down in parallel (a 2-hour live ≈ 1,200 pieces / ~3 GB in a few minutes,
-    ~18 min one by one), then ffmpeg joins them through a local playlist (keeps the playlist's discontinuities)."""
-    import shutil
+    need no login) → its pieces and where each starts, nothing downloaded yet: {head, items: [{tags, url, start, dur}],
+    total}. A long replay is split on this timeline and every part fetches only its own pieces (_hls_fetch)."""
     import requests
-    from concurrent.futures import ThreadPoolExecutor
     from urllib.parse import urljoin
     ses = requests.Session()
     ses.headers["User-Agent"] = UA
@@ -4000,26 +4006,52 @@ def _hls_download(url: str, dest: Path, workers: int = 16) -> Path:
         text = ses.get(url, timeout=60).text
     if "#EXT-X-KEY" in text and "METHOD=NONE" not in text:
         raise RuntimeError("Replay LIVE ini disulitkan — muat turun replay dan upload / guna Google Drive.")
-    work = dest.parent / "hls_parts"
-    work.mkdir(parents=True, exist_ok=True)
-    out_lines, jobs, total = [], [], 0.0
+    head, items, tags, total = [], [], [], 0.0
     for ln in text.splitlines():
         t = ln.strip()
-        if t.startswith("#EXTINF:"):
-            try:
-                total += float(t[8:].split(",")[0])
-            except ValueError:
-                pass
-        if t and not t.startswith("#"):
-            f = work / f"p{len(jobs):05d}.ts"
-            jobs.append((urljoin(url, t), f))
-            out_lines.append(str(f))
-        else:
-            out_lines.append(ln)
-    if not jobs:
+        if not t or t.startswith("#EXT-X-ENDLIST"):
+            continue
+        if t.startswith("#"):
+            (tags if items or _hls_piece_tag(t) else head).append(t)
+            continue
+        dur = 0.0
+        for g in tags:
+            if g.startswith("#EXTINF:"):
+                try:
+                    dur = float(g[8:].split(",")[0])
+                except ValueError:
+                    pass
+        items.append({"tags": tags, "url": urljoin(url, t), "start": total, "dur": dur})
+        total += dur
+        tags = []
+    if not items:
         raise RuntimeError("Link LIVE tiada video.")
-    if total > CLIP_MAX_SOURCE_SEC + 300:
-        raise RuntimeError("LIVE terlalu panjang (maks 10 jam).")
+    if total > CLIP_REPLAY_MAX_SEC + 300:
+        raise RuntimeError(f"LIVE terlalu panjang (maks {CLIP_REPLAY_MAX_SEC // 3600} jam).")
+    return {"head": head, "items": items, "total": total}
+
+
+def _hls_fetch(pl: dict, dest: Path, start: float = 0.0, end: float | None = None, workers: int = 16) -> tuple:
+    """[start, end) of a replay's timeline (_hls_list; each piece belongs to the part it starts in) → one MP4, and the
+    playlist's length of that share. The pieces come down in parallel (a 2-hour live ≈ 1,200 pieces / ~3 GB in a few
+    minutes, ~18 min one by one), then ffmpeg joins them through a local playlist (keeps the playlist's discontinuities)."""
+    import shutil
+    import requests
+    from concurrent.futures import ThreadPoolExecutor
+    sel = [x for x in pl["items"] if x["start"] >= start - 0.01 and (end is None or x["start"] < end - 0.01)]
+    if not sel:
+        raise RuntimeError("Bahagian replay LIVE ini tiada video.")
+    ses = requests.Session()
+    ses.headers["User-Agent"] = UA
+    work = dest.parent / "hls_parts"
+    work.mkdir(parents=True, exist_ok=True)
+    out_lines, jobs = list(pl["head"]), []
+    for x in sel:
+        f = work / f"p{len(jobs):05d}.ts"
+        jobs.append((x["url"], f))
+        out_lines += [*x["tags"], str(f)]
+    out_lines.append("#EXT-X-ENDLIST")  # a part from the middle too: the end of the local playlist (not a live one)
+    total = sum(x["dur"] for x in sel)
 
     def get(job):
         u, f = job
@@ -4039,13 +4071,14 @@ def _hls_download(url: str, dest: Path, workers: int = 16) -> Path:
     t0 = time.time()
     with ThreadPoolExecutor(workers) as ex:
         size = sum(ex.map(get, jobs))
-    print(f"live replay: {len(jobs)} pieces, {size / 1e6:.0f} MB, {total / 60:.1f} min in {round(time.time() - t0)} s", flush=True)
+    print(f"live replay {start / 3600:.2f}–{(sel[-1]['start'] + sel[-1]['dur']) / 3600:.2f} h: {len(jobs)} pieces, {size / 1e6:.0f} MB, "
+          f"{total / 60:.1f} min in {round(time.time() - t0)} s", flush=True)
     local = work / "local.m3u8"
     local.write_text("\n".join(out_lines), encoding="utf-8")
     _run(["ffmpeg", "-v", "error", "-y", "-allowed_extensions", "ALL", "-protocol_whitelist", "file", "-i", str(local), "-c", "copy",
           "-bsf:a", "aac_adtstoasc", "-avoid_negative_ts", "make_zero", "-movflags", "+faststart", str(dest)], "live replay join", 1800)
     shutil.rmtree(work, ignore_errors=True)
-    return dest
+    return dest, total
 
 
 def _gdrive_download(url: str, dest: Path) -> Path:
@@ -4351,13 +4384,13 @@ def _clip_fee(p: dict, dur: float) -> None:
     print(f"fee: {j.get('blocks')} block(s), RM{j.get('fee')}" if j.get("ok") else f"fee check: {str(j)[:200]}", flush=True)
 
 
-def _clip_split(p: dict, dur: float) -> list:
+def _clip_split(p: dict, dur: float, max_sec: int = CLIP_MAX_SOURCE_SEC) -> list:
     """A source longer than one analysis: PeningLab cuts it on fee-block edges and makes a card for every other part
     (/api/clipper/plan, phase "split"). Returns [{part, start, end, history_id, plan_token?, name, skip?}]; part 1 is
     this job's own."""
     import requests
-    if dur > CLIP_MAX_SOURCE_SEC + 300:
-        raise RuntimeError("Video terlalu panjang (maks 10 jam).")
+    if dur > max_sec + 300:
+        raise RuntimeError(f"Video terlalu panjang (maks {max_sec // 3600} jam).")
     try:
         r = requests.post(p["plan_url"], json={"history_id": p.get("history_id"), "token": p["plan_token"], "phase": "split",
                                                "duration": round(float(dur), 1)}, timeout=90)
@@ -4381,30 +4414,68 @@ def _clip_cut(src: str, start: float, end: float, out: Path) -> Path:
     return out
 
 
+def _split_report(p: dict, pt: dict, phase: str, **kw) -> None:
+    """A part of a split source started ("split_started", its call id) or not ("split_failed") — with its own token."""
+    import requests
+    for attempt in range(3):
+        try:
+            r = requests.post(p["plan_url"], json={"history_id": pt["history_id"], "token": pt["plan_token"], "phase": phase, **kw}, timeout=60)
+            if r.status_code < 500:
+                return
+        except Exception as e:  # noqa: BLE001
+            print(f"split: part {pt.get('part')} report failed:", str(e)[:200], flush=True)
+        time.sleep(3 + attempt * 5)
+
+
+def _split_todo(p: dict, parts: list) -> tuple:
+    """The payload every part's own analysis starts from, and the parts (2…n) still to start."""
+    base = {k: v for k, v in p.items() if k not in ("live_heat", "yt_auth", "live", "source", "history_id", "plan_token")}
+    todo = [x for x in parts if int(x.get("part") or 0) >= 2 and not x.get("skip") and x.get("plan_token") and x.get("history_id")]
+    return base, todo
+
+
+def _clip_replay_parts_start(p: dict, parts: list, url: str, box: dict) -> None:
+    """Parts 2…n of a long LIVE replay, started right away in the background: nothing is cut here — each part's own
+    analysis (analyze_job, same workspace) downloads only its own pieces of the playlist (source.range), so no machine
+    holds the whole LIVE. Reported like _clip_parts_start (the replay link is the part's reference)."""
+    from concurrent.futures import ThreadPoolExecutor
+    base, todo = _split_todo(p, parts)
+    if not todo:
+        return
+
+    def one(pt: dict) -> None:
+        s, e = float(pt["start"]), float(pt["end"])
+        try:
+            job = {**base, "flow": "clip-analyze", "history_id": pt["history_id"], "plan_token": pt["plan_token"],
+                   "source": {"type": "tiktok", "url": url, "name": str(pt.get("name") or "LIVE")[:160], "range": [s, e]}}
+            call = analyze_job.spawn(job)
+            _split_report(p, pt, "split_started", call_id=call.object_id, url=url)
+            print(f"split: part {pt['part']} ({s / 3600:.2f}–{e / 3600:.2f} h) started as {call.object_id}", flush=True)
+        except Exception as ex:  # noqa: BLE001
+            print(f"split: part {pt['part']} failed:", str(ex)[:300], flush=True)
+            _split_report(p, pt, "split_failed", error=str(ex)[:200])
+
+    def run() -> None:
+        with ThreadPoolExecutor(4) as ex:
+            list(ex.map(one, todo))
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    box["threads"].append(t)
+
+
 def _clip_parts_start(p: dict, parts: list, src: str, box: dict) -> None:
     """Parts 2…n of a split source, in the background while part 1 is analysed here: each is cut, saved to B2 and
     started as its own analysis (analyze_job, same workspace) on its own card — reported with the part's own token, so
     its card follows that call. A part that can't be prepared is failed on its card (its fee given back)."""
-    import requests
     from concurrent.futures import ThreadPoolExecutor
     uid = str(p.get("user_id") or "anon")
     heat = list(p.get("live_heat") or [])
-    base = {k: v for k, v in p.items() if k not in ("live_heat", "yt_auth", "live", "source", "history_id", "plan_token")}
-    todo = [x for x in parts if int(x.get("part") or 0) >= 2 and not x.get("skip") and x.get("plan_token") and x.get("history_id")]
+    base, todo = _split_todo(p, parts)
     if not todo:
         return
     work = Path(tempfile.mkdtemp(prefix="split_"))
     box["dirs"].append(work)
-
-    def report(pt: dict, phase: str, **kw) -> None:
-        for attempt in range(3):
-            try:
-                r = requests.post(p["plan_url"], json={"history_id": pt["history_id"], "token": pt["plan_token"], "phase": phase, **kw}, timeout=60)
-                if r.status_code < 500:
-                    return
-            except Exception as e:  # noqa: BLE001
-                print(f"split: part {pt.get('part')} report failed:", str(e)[:200], flush=True)
-            time.sleep(3 + attempt * 5)
+    report = lambda pt, phase, **kw: _split_report(p, pt, phase, **kw)  # noqa: E731
 
     def one(pt: dict) -> None:
         s, e = float(pt["start"]), float(pt["end"])
@@ -4459,6 +4530,7 @@ def _clip_analyze_run(p: dict, d: Path, box: dict) -> dict:
     meta = {"source_type": kind}
     lines, lang, heat, cap_src, media_url = [], None, [], "", None
     part_name, audio_len = None, None  # a split source: this job is part 1 (its name, its length)
+    hls_len = None  # a LIVE replay: the length of this job's share by its playlist (the timeline it was split on)
     _progress("source", 4)
     if kind == "youtube":
         yi = _yt_call("info", url, {"want": want}, p.get("yt_auth"))
@@ -4492,20 +4564,32 @@ def _clip_analyze_run(p: dict, d: Path, box: dict) -> dict:
             _progress("download", 6)
             gtmp = Path(tempfile.mkdtemp(prefix="gdrive_"))  # local disk (a 2–3 hour file is GBs)
             box["dirs"].append(gtmp)
-            local = _gdrive_download(url, gtmp / "source.mp4") if kind == "gdrive" else _hls_download(url, gtmp / "source.mp4")
+            if kind == "gdrive":
+                local = _gdrive_download(url, gtmp / "source.mp4")
+            else:  # a LIVE replay: split on its playlist first — every part then downloads only its own pieces
+                pl = _hls_list(url)
+                rng = src.get("range") if isinstance(src.get("range"), list) and len(src["range"]) == 2 else None
+                s0, e0 = (float(rng[0]), float(rng[1])) if rng else (0.0, None)
+                if not rng and pl["total"] > CLIP_PART_MAX_SEC + 60:  # the other parts go to their own cards
+                    _progress("split", 8)
+                    parts = _clip_split(p, pl["total"], CLIP_REPLAY_MAX_SEC)
+                    _clip_replay_parts_start(p, parts, url, box)
+                    part_name, e0 = parts[0].get("name"), float(parts[0]["end"])
+                local, hls_len = _hls_fetch(pl, gtmp / "source.mp4", s0, e0)
             info = _probe(local)
             if not info.get("w"):
                 raise RuntimeError("Fail Google Drive itu bukan video." if kind == "gdrive" else "Replay LIVE itu tiada video.")
             full = float(info.get("duration") or 0)
-            if full > CLIP_PART_MAX_SEC + 60:  # longer than one analysis: the other parts go to their own cards
+            if kind == "gdrive" and full > CLIP_PART_MAX_SEC + 60:  # longer than one analysis: the other parts go to their own cards
                 _progress("split", 8)
                 parts = _clip_split(p, full)
                 _clip_parts_start(p, parts, str(local), box)
                 part_name = parts[0].get("name")
                 local = _clip_cut(str(local), 0, float(parts[0]["end"]), gtmp / "part1.mp4")
                 info = _probe(local)
-            if 0 < float(info.get("duration") or 0) <= CLIP_PART_MAX_SEC + 60:
-                _clip_fee(p, float(info["duration"]))  # before the B2 copy and the audio engine
+            flen = hls_len or float(info.get("duration") or 0)
+            if 0 < flen <= CLIP_PART_MAX_SEC + 60:
+                _clip_fee(p, flen)  # before the B2 copy and the audio engine
             # the clip renders read their segments from a B2 copy: uploaded in the background meanwhile
             media_url = _b2_public_url(f"users/{uid}/clipper/{hid}-source.mp4")
             upbox: dict = {}
@@ -4537,9 +4621,10 @@ def _clip_analyze_run(p: dict, d: Path, box: dict) -> dict:
         if part_name and p.get("live_heat"):  # part 1 keeps its own share of a recorded LIVE's engagement
             p["live_heat"] = [h for h in p["live_heat"] if float(h["start"]) < meta["duration"]]
         wav = _audio16k(src_for_audio, d / "audio16k.wav", length=audio_len)
-    if meta["duration"] > CLIP_PART_MAX_SEC + 60:
+    if (hls_len or meta["duration"]) > CLIP_PART_MAX_SEC + 60:
         raise RuntimeError("Video YouTube terlalu panjang (maks 4 jam) — muat turun dan guna Google Drive / upload (sampai 10 jam)."
-                           if kind == "youtube" else "Video terlalu panjang (maks 10 jam).")
+                           if kind == "youtube" else f"LIVE terlalu panjang (maks {CLIP_REPLAY_MAX_SEC // 3600} jam)."
+                           if kind == "tiktok" else "Video terlalu panjang (maks 10 jam).")
     # ── the GPU audio engine: who speaks when + laughter / applause / music (+ the transcript when there are no
     # captions: Whisper large-v3-turbo, word-aligned) ──
     eng_path = None
