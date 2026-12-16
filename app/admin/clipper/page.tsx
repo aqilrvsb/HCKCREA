@@ -6,7 +6,7 @@
 // the client has closed the tab.
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Scissors, Loader2, RefreshCcw, Search, ExternalLink, Trash2, X, Play } from "lucide-react";
+import { Scissors, Loader2, RefreshCcw, Search, ExternalLink, Trash2, X, Play, RotateCw } from "lucide-react";
 import { localDateStr } from "@/lib/date-util";
 import { MOTION_STAGE_LABEL } from "@/app/dashboard/sections/motion-progress";
 import { CLIPPER_STAGE_LABEL } from "@/lib/clipper-stage";
@@ -43,6 +43,12 @@ type AnalysisRow = {
   media: string | null;
   /** clips rendered from it: counts + the newest few */
   rendered: { done: number; total: number; list: RenderedClip[] };
+  /** failed, and can go on from its last step ("🔄 Sambung semula") */
+  canResume?: boolean;
+  /** times resumed by hand / automatically */
+  resumed?: number;
+  autoResumed?: number;
+  resumeReason?: string | null;
 };
 
 type ClipRow = {
@@ -182,6 +188,21 @@ export default function AdminClipperPage() {
       else setClips((cur) => cur.filter((x) => x.id !== r.id));
     } finally {
       setDeleting(null);
+    }
+  }
+
+  // "🔄 Sambung semula" of a failed analysis (same as the client's button: the client's credit is held again)
+  const [resuming, setResuming] = useState<string | null>(null);
+  async function resumeRow(r: AnalysisRow) {
+    if (!confirm(`Sambung semula analisa CLIPPER ${r.email} (${formatMY(r.created_at)})?\nKredit klien ditahan semula dan dipulangkan jika gagal lagi.`)) return;
+    setResuming(r.id);
+    try {
+      const res = await fetch("/api/clipper/resume", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ job_id: r.id }) });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok || !d?.ok) { alert(d?.error || `Gagal sambung (HTTP ${res.status})`); return; }
+      await load();
+    } finally {
+      setResuming(null);
     }
   }
 
@@ -357,6 +378,19 @@ export default function AdminClipperPage() {
                         </span>
                       )}
                       {r.error && <span className="block text-[10px] text-red-400 line-clamp-2" title={r.error}>{r.error}</span>}
+                      {(r.autoResumed || r.resumed) ? (
+                        <span className="block text-[10px] text-[var(--color-text-muted)]" title={r.resumeReason || undefined}>
+                          🔄 disambung{r.autoResumed ? ` · auto ×${r.autoResumed}` : ""}{r.resumed ? ` · tangan ×${r.resumed}` : ""}
+                        </span>
+                      ) : null}
+                      {r.canResume && (
+                        <button type="button" disabled={resuming === r.id} onClick={() => void resumeRow(r)}
+                          className="mt-1 px-2 py-1 rounded-lg text-[10px] font-extrabold text-white inline-flex items-center gap-1 disabled:opacity-50"
+                          style={{ background: "linear-gradient(135deg,#a855f7,#ec4899)" }} title="Teruskan dari langkah terakhir">
+                          {resuming === r.id ? <Loader2 className="w-3 h-3 animate-spin" /> : <RotateCw className="w-3 h-3" />}
+                          Sambung semula
+                        </button>
+                      )}
                     </td>
                     <td className="px-3 py-2 whitespace-nowrap">{fmtLen(r.lengthSec)}{r.language ? <span className="block text-[10px] text-[var(--color-text-muted)]">{r.language.toUpperCase()}</span> : null}</td>
                     <td className="px-3 py-2 whitespace-nowrap">

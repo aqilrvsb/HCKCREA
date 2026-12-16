@@ -3425,6 +3425,8 @@ def analyze_job(payload: dict) -> dict:
 CLIP_PART_MAX_SEC = 4 * 3600
 CLIP_MAX_SOURCE_SEC = 10 * 3600
 CLIP_REPLAY_MAX_SEC = 80 * 3600
+# a replay piece TikTok no longer serves is skipped: up to this many per part, or 1 % of its pieces (more = broken)
+HLS_MISSING_MIN = 3
 YUNET_MODEL = "/models/yunet.onnx"
 YT_ID = re.compile(r"(?:youtube\.com/(?:watch\?(?:.*&)?v=|shorts/|live/|embed/)|youtu\.be/)([A-Za-z0-9_-]{11})")
 GD_ID = re.compile(r"(?:/file/d/|[?&]id=|/open\?id=)([A-Za-z0-9_-]{20,})")
@@ -4035,7 +4037,9 @@ def _hls_list(url: str) -> dict:
 def _hls_fetch(pl: dict, dest: Path, start: float = 0.0, end: float | None = None, workers: int = 16) -> tuple:
     """[start, end) of a replay's timeline (_hls_list; each piece belongs to the part it starts in) → one MP4, and the
     playlist's length of that share. The pieces come down in parallel (a 2-hour live ≈ 1,200 pieces / ~3 GB in a few
-    minutes, ~18 min one by one), then ffmpeg joins them through a local playlist (keeps the playlist's discontinuities)."""
+    minutes, ~18 min one by one), then ffmpeg joins them through a local playlist (keeps the playlist's discontinuities).
+    A piece TikTok no longer serves (404 after 5 tries — 2026-12-03 failed a whole analysis over one) is skipped: up to
+    HLS_MISSING_MAX of them (a few seconds each) the part goes on without them; more = the replay is really broken."""
     import shutil
     import requests
     from concurrent.futures import ThreadPoolExecutor
@@ -4046,13 +4050,9 @@ def _hls_fetch(pl: dict, dest: Path, start: float = 0.0, end: float | None = Non
     ses.headers["User-Agent"] = UA
     work = dest.parent / "hls_parts"
     work.mkdir(parents=True, exist_ok=True)
-    out_lines, jobs = list(pl["head"]), []
-    for x in sel:
-        f = work / f"p{len(jobs):05d}.ts"
-        jobs.append((x["url"], f))
-        out_lines += [*x["tags"], str(f)]
-    out_lines.append("#EXT-X-ENDLIST")  # a part from the middle too: the end of the local playlist (not a live one)
+    jobs = [(x["url"], work / f"p{i:05d}.ts") for i, x in enumerate(sel)]
     total = sum(x["dur"] for x in sel)
+    errors: list = []
 
     def get(job):
         u, f = job
@@ -4068,12 +4068,32 @@ def _hls_fetch(pl: dict, dest: Path, start: float = 0.0, end: float | None = Non
             except Exception as e:  # noqa: BLE001
                 last = e
                 time.sleep(1 + attempt * 2)
-        raise RuntimeError(f"Sebahagian video LIVE gagal dimuat turun: {str(last)[:120]}")
+        errors.append(str(last)[:120])
+        f.unlink(missing_ok=True)
+        return None
     t0 = time.time()
     with ThreadPoolExecutor(workers) as ex:
-        size = sum(ex.map(get, jobs))
+        sizes = list(ex.map(get, jobs))
+    missing = [i for i, s in enumerate(sizes) if s is None]
+    if len(missing) > max(HLS_MISSING_MIN, len(jobs) // 100) or len(missing) == len(jobs):
+        shutil.rmtree(work, ignore_errors=True)
+        raise RuntimeError(f"Sebahagian video LIVE gagal dimuat turun ({len(missing)} daripada {len(jobs)} bahagian): {errors[0] if errors else ''}")
+    # the local playlist: the pieces we have, a discontinuity where one was skipped (its timestamps jump)
+    out_lines, gap = list(pl["head"]), False
+    for x, (_u, f), s in zip(sel, jobs, sizes):
+        if s is None:
+            gap = True
+            continue
+        tags = list(x["tags"])
+        if gap and "#EXT-X-DISCONTINUITY" not in tags:
+            tags.insert(0, "#EXT-X-DISCONTINUITY")
+        gap = False
+        out_lines += [*tags, str(f)]
+    out_lines.append("#EXT-X-ENDLIST")  # a part from the middle too: the end of the local playlist (not a live one)
+    size = sum(s for s in sizes if s)
     print(f"live replay {start / 3600:.2f}–{(sel[-1]['start'] + sel[-1]['dur']) / 3600:.2f} h: {len(jobs)} pieces, {size / 1e6:.0f} MB, "
-          f"{total / 60:.1f} min in {round(time.time() - t0)} s", flush=True)
+          f"{total / 60:.1f} min in {round(time.time() - t0)} s"
+          + (f" — {len(missing)} missing piece(s) skipped ({sum(sel[i]['dur'] for i in missing):.0f} s): {errors[0]}" if missing else ""), flush=True)
     local = work / "local.m3u8"
     local.write_text("\n".join(out_lines), encoding="utf-8")
     _run(["ffmpeg", "-v", "error", "-y", "-allowed_extensions", "ALL", "-protocol_whitelist", "file", "-i", str(local), "-c", "copy",
@@ -4111,13 +4131,37 @@ def _gdrive_download(url: str, dest: Path) -> Path:
         r = s.get(_html.unescape(form.group(1)), params=fields or {"id": fid, "export": "download", "confirm": "t"}, stream=True, timeout=60)
     ctype = r.headers.get("content-type", "")
     if r.ok and "text/html" not in ctype:
-        n = 0
+        # a dropped connection mid-file (a 10 GB file takes minutes) carries on from the bytes already here (Range),
+        # up to 5 times — it used to fail the whole analysis
+        n, resumes, too_big, file_url = 0, 0, False, r.url
         with open(dest, "wb") as f:
-            for chunk in r.iter_content(8 << 20):
-                n += len(chunk)
-                if n > GDRIVE_MAX:
-                    raise RuntimeError("Fail Google Drive terlalu besar (maks 20GB).")
-                f.write(chunk)
+            while True:
+                try:
+                    if r is None:  # reconnect: the rest of the file from byte n
+                        r = s.get(file_url, headers={"Range": f"bytes={n}-"}, stream=True, timeout=60)
+                        if r.status_code == 200:  # the server ignored the range: from the start again
+                            f.seek(0)
+                            f.truncate()
+                            n = 0
+                        elif r.status_code != 206:
+                            raise requests.exceptions.HTTPError(f"HTTP {r.status_code}")
+                    for chunk in r.iter_content(8 << 20):
+                        n += len(chunk)
+                        if n > GDRIVE_MAX:
+                            too_big = True
+                            break
+                        f.write(chunk)
+                    break
+                except (requests.exceptions.RequestException, OSError) as e:
+                    if resumes >= 5:
+                        raise RuntimeError(f"Muat turun Google Drive terputus — cuba lagi. ({str(e)[:100]})")
+                    resumes += 1
+                    print(f"gdrive: connection dropped at {n / 1024 ** 2:.0f} MB, resuming ({resumes}/5):", str(e)[:120], flush=True)
+                    f.flush()
+                    time.sleep(3 * resumes)
+                    r = None
+        if too_big:
+            raise RuntimeError("Fail Google Drive terlalu besar (maks 20GB).")
         if n > 500_000:
             print(f"gdrive: {n / 1024 ** 2:.0f} MB", flush=True)
             return dest
@@ -4522,16 +4566,113 @@ def _clip_analyze(p: dict, d: Path) -> dict:
 
 
 def _clip_analyze_run(p: dict, d: Path, box: dict) -> dict:
-    import shutil
+    """Read the source — or, resumed ("Sambung semula" / the automatic retry), what a failed run of this card already
+    saved — then the director picks the clips. A checkpoint is saved between the two, so a later failure (director,
+    vision, saving, the job dying) can be resumed without downloading or transcribing again."""
+    st = _clip_resume(p) if p.get("resume") else None
+    if st is None:
+        st = _clip_read(p, d, box)
+        _clip_ckpt_save(p, st)
+    return _clip_pick(p, d, box, st)
+
+
+def _clip_json(url: str) -> dict | None:
+    """A small JSON file on B2 (an analysis checkpoint, a recorded LIVE's details), or None."""
     import requests
+    try:
+        r = requests.get(url, timeout=60)
+        return r.json() if r.ok else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _clip_ckpt_save(p: dict, st: dict) -> None:
+    """After the GPU audio engine: the transcript (with word timings), speakers, heat curve and the source's details,
+    saved on B2 for a resumed run of this card (_clip_resume). Never fails the analysis."""
+    import shutil
+    uid, hid = str(p.get("user_id") or "anon"), str(p.get("history_id") or "job")
+    tmp = Path(tempfile.mkdtemp(prefix="ck_"))
+    try:
+        f = tmp / "checkpoint.json"
+        f.write_text(json.dumps({"v": 1, "kind": st["kind"], "url": st["url"], "media_url": st["media_url"], "meta": st["meta"],
+                                 "lines": st["lines"], "heat": st["heat"], "cap_src": st["cap_src"],
+                                 "turns": [{"s": round(float(t["s"]), 2), "e": round(float(t["e"]), 2), "spk": str(t["spk"])} for t in list(st["turns"])[:8000]]},
+                                ensure_ascii=False), encoding="utf-8")
+        _upload_b2(f, f"users/{uid}/clipper/{hid}-checkpoint.json", "application/json")
+    except Exception as e:  # noqa: BLE001
+        print("checkpoint not saved:", str(e)[:200], flush=True)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _clip_resume(p: dict) -> dict | None:
+    """A resumed analysis: what the failed run of this card saved is used again.
+    - its checkpoint (saved after the GPU audio engine) → straight to the director: returned here;
+    - else its B2 copy of the source (a LIVE replay / Drive file / split part / recorded LIVE is copied there while it
+      is analysed) → read from the copy: no download, no split;
+    - else the source again (a split part: only its own range).
+    p["source"] may be pointed at the copy. Raises when a recorded LIVE's recording is gone (it can't be recorded again)."""
+    src = dict(p.get("source") or {})
+    kind = str(src.get("type") or "")
+    uid, hid = str(p.get("user_id") or "anon"), str(p.get("history_id") or "job")
+    p["orig_kind"] = kind
+    rng = src.get("range") if isinstance(src.get("range"), list) and len(src["range"]) == 2 else None
+    if kind == "tiktoklive":  # a recorded LIVE: its engagement + details, saved when the recording ended (clip_live)
+        li = _clip_json(_b2_public_url(f"users/{uid}/clipper/{hid}-live.json"))
+        if isinstance(li, dict):
+            p["live_info"] = li
+            if li.get("live_heat") and not p.get("live_heat"):
+                p["live_heat"] = li["live_heat"]
+    copy = _b2_public_url(f"users/{uid}/clipper/{hid}-source.mp4")
+    has_copy = kind != "youtube" and _remote_ok(copy, 1_000_000)
+    if has_copy:
+        # a split part's copy is that part already (its range is on the original's timeline); a range from 0 is kept
+        # (part 1 of a recorded LIVE: its copy is the whole recording)
+        keep = rng if rng and float(rng[0]) <= 0.01 else None
+        p["source"] = {"type": "upload", "url": copy, "name": src.get("name"), **({"range": keep} if keep else {})}
+    elif kind == "tiktoklive":
+        # a part of a recorded LIVE whose own copy was never made: its range of the recording (part 1's copy)
+        g = str(src.get("group_id") or "")
+        gcopy = _b2_public_url(f"users/{uid}/clipper/{g}-source.mp4") if g else ""
+        if not (gcopy and rng and _remote_ok(gcopy, 1_000_000)):
+            raise RuntimeError("Rakaman LIVE ini tidak dijumpai — tidak boleh disambung. Rakam LIVE semula.")
+        p["source"] = {"type": "upload", "url": gcopy, "name": src.get("name"), "range": rng}
+    ck = _clip_json(_b2_public_url(f"users/{uid}/clipper/{hid}-checkpoint.json"))
+    if not (isinstance(ck, dict) and ck.get("v") == 1 and len(ck.get("lines") or []) >= 3):
+        print(f"resume: {'from the saved copy of the source' if has_copy else 'reading the source again'} (no checkpoint)", flush=True)
+        return None
+    # the renders read the clips from this source: it must still be there (a copy still uploading when the job died
+    # is not — then the source is read again; YouTube renders fetch their own)
+    media = copy if has_copy else str(ck.get("media_url") or "")
+    if kind != "youtube" and not (has_copy or (media and _remote_ok(media, 1_000_000))):
+        print("resume: checkpoint found but the source copy is missing — reading the source again", flush=True)
+        return None
+    meta = dict(ck.get("meta") or {})
+    meta["source_type"] = kind or meta.get("source_type")
+    _progress("transcript", 60)
+    _clip_fee(p, float(meta.get("duration") or 0))  # the fee is held again by its length (a resumed card starts from one block)
+    print(f"resume: from the checkpoint ({len(ck['lines'])} lines) — straight to the director", flush=True)
+    yt = kind == "youtube" and not has_copy
+    return {"kind": "youtube" if yt else "upload", "url": str(src.get("url") or "") if yt else media, "local": None,
+            "media_url": media or None, "meta": meta, "lines": ck["lines"], "heat": ck.get("heat") or [],
+            "cap_src": ck.get("cap_src") or "", "turns": ck.get("turns") or [], "upthread": None, "upbox": None, "gtmp": None}
+
+
+def _clip_read(p: dict, d: Path, box: dict) -> dict:
+    """The source → its transcript (captions or the GPU audio engine), speakers, sound events and heat curve. A long
+    source is split here (the other parts go to their own cards); a range (a split part started again on its own) reads
+    only that range. Returns the state the director step needs (_clip_pick)."""
     src = p.get("source") or {}
     kind, url = str(src.get("type") or ""), str(src.get("url") or "")
     want = str((p.get("options") or {}).get("language") or "auto")
     uid, hid = str(p.get("user_id") or "anon"), str(p.get("history_id") or "job")
-    meta = {"source_type": kind}
+    meta = {"source_type": p.get("orig_kind") or kind}
     lines, lang, heat, cap_src, media_url = [], None, [], "", None
     part_name, audio_len = None, None  # a split source: this job is part 1 (its name, its length)
     hls_len = None  # a LIVE replay: the length of this job's share by its playlist (the timeline it was split on)
+    local, upthread, upbox, gtmp = None, None, None, None
+    rng = src.get("range") if isinstance(src.get("range"), list) and len(src["range"]) == 2 else None
+    s0, e0 = (float(rng[0]), float(rng[1])) if rng else (0.0, None)
     _progress("source", 4)
     if kind == "youtube":
         yi = _yt_call("info", url, {"want": want}, p.get("yt_auth"))
@@ -4561,16 +4702,22 @@ def _clip_analyze_run(p: dict, d: Path, box: dict) -> dict:
             wav = _audio16k(str(audio), d / "audio16k.wav")
             lang = lang or (want if want != "auto" else None) or m.get("spoken")
     else:
-        if kind in ("gdrive", "tiktok"):
+        if kind == "upload" and not url:
+            raise RuntimeError("Sumber video ini tidak dijumpai lagi — analisa semula video penuh.")
+        # read from a local file: a Drive file, a LIVE replay, or a part from the middle of an upload / a recording
+        # started again on its own (its range is cut out first)
+        if kind in ("gdrive", "tiktok") or (kind == "upload" and rng and s0 > 0.01):
             _progress("download", 6)
             gtmp = Path(tempfile.mkdtemp(prefix="gdrive_"))  # local disk (a 2–3 hour file is GBs)
             box["dirs"].append(gtmp)
             if kind == "gdrive":
                 local = _gdrive_download(url, gtmp / "source.mp4")
+                if rng:
+                    local = _clip_cut(str(local), s0, e0, gtmp / "part.mp4")
+            elif kind == "upload":
+                local = _clip_cut(url, s0, e0, gtmp / "part.mp4")
             else:  # a LIVE replay: split on its playlist first — every part then downloads only its own pieces
                 pl = _hls_list(url)
-                rng = src.get("range") if isinstance(src.get("range"), list) and len(src["range"]) == 2 else None
-                s0, e0 = (float(rng[0]), float(rng[1])) if rng else (0.0, None)
                 if not rng and pl["total"] > CLIP_PART_MAX_SEC + 60:  # the other parts go to their own cards
                     _progress("split", 8)
                     parts = _clip_split(p, pl["total"], CLIP_REPLAY_MAX_SEC)
@@ -4579,9 +4726,9 @@ def _clip_analyze_run(p: dict, d: Path, box: dict) -> dict:
                 local, hls_len = _hls_fetch(pl, gtmp / "source.mp4", s0, e0)
             info = _probe(local)
             if not info.get("w"):
-                raise RuntimeError("Fail Google Drive itu bukan video." if kind == "gdrive" else "Replay LIVE itu tiada video.")
+                raise RuntimeError("Replay LIVE itu tiada video." if kind == "tiktok" else "Fail Google Drive itu bukan video." if kind == "gdrive" else "Fail itu bukan video.")
             full = float(info.get("duration") or 0)
-            if kind == "gdrive" and full > CLIP_PART_MAX_SEC + 60:  # longer than one analysis: the other parts go to their own cards
+            if kind == "gdrive" and not rng and full > CLIP_PART_MAX_SEC + 60:  # longer than one analysis: the other parts go to their own cards
                 _progress("split", 8)
                 parts = _clip_split(p, full)
                 _clip_parts_start(p, parts, str(local), box)
@@ -4591,16 +4738,23 @@ def _clip_analyze_run(p: dict, d: Path, box: dict) -> dict:
             flen = hls_len or float(info.get("duration") or 0)
             if 0 < flen <= CLIP_PART_MAX_SEC + 60:
                 _clip_fee(p, flen)  # before the B2 copy and the audio engine
-            # the clip renders read their segments from a B2 copy: uploaded in the background meanwhile
-            media_url = _b2_public_url(f"users/{uid}/clipper/{hid}-source.mp4")
-            upbox: dict = {}
+            # the clip renders read their segments from a B2 copy: uploaded in the background meanwhile (a failed
+            # upload is tried again — it used to fail the analysis after all the work)
+            copy_key = f"users/{uid}/clipper/{hid}-source.mp4"
+            media_url = _b2_public_url(copy_key)
+            upbox = {}
+            copy_from = local
 
             def _up():
-                try:
-                    _upload_b2(local, f"users/{uid}/clipper/{hid}-source.mp4", "video/mp4")
-                    upbox["ok"] = True
-                except Exception as e:  # noqa: BLE001
-                    upbox["error"] = str(e)[:300]
+                for attempt in range(3):
+                    try:
+                        _upload_b2(copy_from, copy_key, "video/mp4")
+                        upbox["ok"] = True
+                        return
+                    except Exception as e:  # noqa: BLE001
+                        upbox["error"] = str(e)[:300]
+                        print(f"source copy upload failed ({attempt + 1}/3):", str(e)[:200], flush=True)
+                        time.sleep(15 * (attempt + 1))
             upthread = threading.Thread(target=_up, daemon=True)
             upthread.start()
             src_for_audio = str(local)
@@ -4608,7 +4762,10 @@ def _clip_analyze_run(p: dict, d: Path, box: dict) -> dict:
             media_url, src_for_audio = url, url
             info = _probe_url(url)
             full = float(info.get("duration") or 0)
-            if full > CLIP_PART_MAX_SEC + 60:  # longer than one analysis: this job reads part 1 straight from the file
+            if rng:  # part 1 of a split upload / recording started again: its share from the start of the file
+                audio_len = min(full, float(e0)) if full else float(e0)
+                info = {**info, "duration": audio_len}
+            elif full > CLIP_PART_MAX_SEC + 60:  # longer than one analysis: this job reads part 1 straight from the file
                 _progress("split", 8)
                 parts = _clip_split(p, full)
                 _clip_parts_start(p, parts, url, box)
@@ -4619,8 +4776,13 @@ def _clip_analyze_run(p: dict, d: Path, box: dict) -> dict:
         else:
             raise RuntimeError("Sumber video tidak dikenali.")
         meta.update(title=str(part_name or src.get("name") or "Video"), channel=None, duration=float(info.get("duration") or 0), thumb=None, video_id=None)
-        if part_name and p.get("live_heat"):  # part 1 keeps its own share of a recorded LIVE's engagement
-            p["live_heat"] = [h for h in p["live_heat"] if float(h["start"]) < meta["duration"]]
+        if p.get("live_heat"):
+            if part_name:  # part 1 keeps its own share of a recorded LIVE's engagement
+                p["live_heat"] = [h for h in p["live_heat"] if float(h["start"]) < meta["duration"]]
+            elif rng:  # a part started again on its own: its share, on its own timeline
+                hi = e0 if e0 is not None else s0 + meta["duration"]
+                p["live_heat"] = [{**h, "start": round(float(h["start"]) - s0, 1), "end": round(float(h["end"]) - s0, 1)}
+                                  for h in p["live_heat"] if s0 <= float(h["start"]) < hi]
         wav = _audio16k(src_for_audio, d / "audio16k.wav", length=audio_len)
     if (hls_len or meta["duration"]) > CLIP_PART_MAX_SEC + 60:
         raise RuntimeError("Video YouTube terlalu panjang (maks 4 jam) — muat turun dan guna Google Drive / upload (sampai 10 jam)."
@@ -4689,23 +4851,41 @@ def _clip_analyze_run(p: dict, d: Path, box: dict) -> dict:
     if len(lines) < 3:
         raise RuntimeError("Tiada percakapan yang boleh dibaca dalam video ini.")
     meta["language"] = lang
+    return {"kind": kind, "url": url, "local": local, "media_url": media_url, "meta": meta, "lines": lines, "heat": heat,
+            "cap_src": cap_src, "turns": turns, "upthread": upthread, "upbox": upbox, "gtmp": gtmp}
+
+
+def _clip_pick(p: dict, d: Path, box: dict, st: dict) -> dict:
+    """The director picks the clips (one more try after a pause when it fails), the vision check looks at them, the
+    source copy is made sure of and the transcript saved."""
+    import shutil
+    import requests
+    kind, url, local, media_url = st["kind"], st["url"], st["local"], st["media_url"]
+    meta, lines, heat, cap_src, turns = st["meta"], st["lines"], st["heat"], st["cap_src"], st["turns"]
+    uid, hid = str(p.get("user_id") or "anon"), str(p.get("history_id") or "job")
     _progress("director", 70)
     plan, err = None, ""
-    try:
-        r = requests.post(p["plan_url"], json={"history_id": p["history_id"], "token": p["plan_token"], "meta": meta,
-                                               "heatmap": heat, "segments": [{k: v for k, v in ln.items() if k != "wt"} for ln in lines]},
-                          timeout=295)
-        j = r.json()
-        if r.ok and j.get("ok"):
-            plan = j
-        else:
+    for attempt in range(2):
+        try:
+            r = requests.post(p["plan_url"], json={"history_id": p["history_id"], "token": p["plan_token"], "meta": meta,
+                                                   "heatmap": heat, "segments": [{k: v for k, v in ln.items() if k != "wt"} for ln in lines]},
+                              timeout=295)
+            j = r.json()
+            if r.ok and j.get("ok"):
+                plan = j
+                break
             err = str(j.get("error") or r.status_code)[:300]
-    except Exception as e:  # noqa: BLE001
-        err = str(e)[:300]
+            if r.status_code in (400, 403, 409):  # the row / token, not the AI: another try changes nothing
+                break
+        except Exception as e:  # noqa: BLE001
+            err = str(e)[:300]
+        if attempt == 0:
+            print("director failed — one more try in 20 s:", err[:200], flush=True)
+            time.sleep(20)
     clips_out = (plan or {}).get("clips") or []
     if clips_out and p.get("vision_url"):
         vsrc = None
-        if kind in ("gdrive", "tiktok"):
+        if local is not None:
             vsrc = str(local)
         elif kind == "upload":
             vsrc = url
@@ -4721,14 +4901,15 @@ def _clip_analyze_run(p: dict, d: Path, box: dict) -> dict:
                 clips_out = _visual_check(clips_out, vsrc, p, d, uid, hid)
             except Exception as e:  # noqa: BLE001
                 print("vision check failed (picks kept as they are):", str(e)[:200], flush=True)
-    if kind in ("gdrive", "tiktok"):
+    if st.get("upthread") is not None:
         _progress("save", 92)
-        upthread.join(timeout=1800)
+        st["upthread"].join(timeout=1800)
         for t in box["threads"]:  # the other parts are cut from the whole file: they go first
             t.join(timeout=3000)
-        shutil.rmtree(gtmp, ignore_errors=True)
-        if not upbox.get("ok"):
-            raise RuntimeError(f"Gagal simpan salinan video: {upbox.get('error') or 'masa tamat'}")
+        if st.get("gtmp"):
+            shutil.rmtree(st["gtmp"], ignore_errors=True)
+        if not (st.get("upbox") or {}).get("ok"):
+            raise RuntimeError(f"Gagal simpan salinan video: {(st.get('upbox') or {}).get('error') or 'masa tamat'}")
     _progress("save", 95)
     seg_url = None
     try:
@@ -4738,10 +4919,17 @@ def _clip_analyze_run(p: dict, d: Path, box: dict) -> dict:
     except Exception as e:  # noqa: BLE001
         print("transcript upload failed:", str(e)[:200], flush=True)
     # the speaker turns (compact) — each clip render gets its own slice for the camera's speaker cuts
-    meta["turns"] = [[round(float(t["s"]), 2), round(float(t["e"]), 2), str(t["spk"])] for t in turns[:8000]]
-    return {"ok": True, "analysis": {**meta, "media_url": media_url, "heatmap": heat, "caption_source": cap_src, "transcript_url": seg_url,
-                                     "lines": len(lines), "summary": (plan or {}).get("summary") or "", "clips": clips_out,
-                                     "director": (plan or {}).get("director"), "plan_error": err or None}}
+    meta["turns"] = [[round(float(t["s"]), 2), round(float(t["e"]), 2), str(t["spk"])] for t in list(turns)[:8000]]
+    a = {**meta, "media_url": media_url, "heatmap": heat, "caption_source": cap_src, "transcript_url": seg_url,
+         "lines": len(lines), "summary": (plan or {}).get("summary") or "", "clips": clips_out,
+         "director": (plan or {}).get("director"), "plan_error": err or None}
+    li = p.get("live_info")
+    if isinstance(li, dict):  # a recorded LIVE resumed here (not under clip_live): what clip_live adds
+        a["source_type"] = "tiktoklive"
+        a["thumb"] = a.get("thumb") or li.get("thumb")
+        if isinstance(li.get("live"), dict):
+            a["live"] = li["live"]
+    return {"ok": True, "analysis": a}
 
 
 # ── Motion "Gabung video": the client's clips → ONE video, then the usual Edit Video flow ───────────────────────────
@@ -5087,6 +5275,18 @@ def clip_live(payload: dict) -> dict:
         except Exception as e:  # noqa: BLE001
             print("live thumb failed:", str(e)[:200], flush=True)
         out.unlink(missing_ok=True)
+        live_meta = {"user": room.get("user"), "recorded_sec": round(recorded, 1), "ended": ended, "stopped": stopped,
+                     # the engagement the clips were picked with (the heatmap is the LIVE's own when samples > 0)
+                     "samples": len(eng["samples"]), "viewers_peak": max(viewers) if viewers else 0,
+                     "viewers_avg": round(sum(viewers) / len(viewers)) if viewers else 0}
+        # kept beside the recording: a resumed analysis of this card ("Sambung semula") gets them back (_clip_resume)
+        try:
+            lj = d / "live.json"
+            lj.write_text(json.dumps({"live_heat": live_heat or [], "thumb": thumb, "live": live_meta, "name": name[:120]},
+                                     ensure_ascii=False), encoding="utf-8")
+            _upload_b2(lj, f"users/{uid}/clipper/{hid}-live.json", "application/json")
+        except Exception as e:  # noqa: BLE001
+            print("live details not saved:", str(e)[:200], flush=True)
         # the usual analysis on the recording; its progress shows as this job's (after the recording's share)
         job = {**payload, "flow": "clip-analyze", "source": {"type": "upload", "url": media_url, "name": name[:120]},
                **({"live_heat": live_heat} if live_heat else {})}
@@ -5107,10 +5307,7 @@ def clip_live(payload: dict) -> dict:
             a = res["analysis"]
             a["source_type"] = "tiktoklive"
             a["thumb"] = a.get("thumb") or thumb
-            a["live"] = {"user": room.get("user"), "recorded_sec": round(recorded, 1), "ended": ended, "stopped": stopped,
-                         # the engagement the clips were picked with (the heatmap is the LIVE's own when samples > 0)
-                         "samples": len(eng["samples"]), "viewers_peak": max(viewers) if viewers else 0,
-                         "viewers_avg": round(sum(viewers) / len(viewers)) if viewers else 0}
+            a["live"] = live_meta
         _live_progress(me, "done" if isinstance(res, dict) and res.get("ok") else "failed", 100)
         return res
     except Exception as e:  # noqa: BLE001
@@ -5927,8 +6124,10 @@ def api():
         if payload.get("flow") not in ("ad", "edit", "clip-analyze", "clip"):
             return {"ok": False, "error": "unknown flow"}
         job = {k: v for k, v in payload.items() if k != "secret"}
-        # CLIPPER, a TikTok LIVE on now: recorded first (clip_live), then the usual analysis
-        live = payload.get("flow") == "clip-analyze" and (payload.get("source") or {}).get("type") == "tiktoklive"
+        # CLIPPER, a TikTok LIVE on now: recorded first (clip_live), then the usual analysis — a resumed one goes on
+        # from its saved recording (_clip_resume)
+        live = (payload.get("flow") == "clip-analyze" and (payload.get("source") or {}).get("type") == "tiktoklive"
+                and not payload.get("resume"))
         fn = clip_live if live else analyze_job if payload.get("flow") == "clip-analyze" else run_job
         call = await fn.spawn.aio(job)
         return {"ok": True, "call_id": call.object_id}
@@ -5957,6 +6156,20 @@ def api():
             return JSONResponse({"ok": False, "error": "bad call_id"}, status_code=400)
         await LIVE_STOP.put.aio(cid, time.time())
         return {"ok": True}
+
+    @web.post("/cancel")
+    async def cancel_(payload: dict):
+        # CLIPPER: a stuck analysis is stopped before its card is resumed (two runs must not race on one card)
+        if not _authorised(str(payload.get("secret") or "")):
+            return JSONResponse({"ok": False, "error": "unauthorised"}, status_code=401)
+        cid = str(payload.get("call_id") or "")
+        if not re.fullmatch(r"fc-[A-Za-z0-9]+", cid):
+            return JSONResponse({"ok": False, "error": "bad call_id"}, status_code=400)
+        try:
+            await modal.FunctionCall.from_id(cid).cancel.aio()
+            return {"ok": True}
+        except Exception as e:  # noqa: BLE001
+            return JSONResponse({"ok": False, "error": str(e)[:200]}, status_code=500)
 
     @web.get("/check")
     async def check(call_id: str = "", secret: str = ""):

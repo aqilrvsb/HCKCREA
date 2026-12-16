@@ -8,9 +8,10 @@
 // segment → 9:16 reframe around the speaker → captions / hook / full AI edit → HyperFrames).
 import { createAdminClient } from "@/lib/supabase/admin";
 import { orChat } from "@/lib/openrouter";
-import { extractJson, motionCheck, type MotionCheck, type MotionProgress } from "@/lib/motion";
-import { refundReserved } from "@/lib/deduct";
+import { extractJson, motionCancel, motionCheck, motionStart, newPlanToken, siteUrl, type MotionCheck, type MotionProgress } from "@/lib/motion";
+import { refundReserved, reserveCredit } from "@/lib/deduct";
 import { MAX_PARTS, clipParts, partsOverlap, type ClipPart } from "@/lib/clipper-preview";
+import { clipperAutoResume } from "@/lib/clipper-stage";
 
 export const CLIPPER_JOB_TAB = "clipper-job";
 
@@ -793,7 +794,8 @@ export async function settleClipperJob(row: JobRow, pre?: MotionCheck): Promise<
   if (row.status !== "pending") return { state: "skipped" };
   const meta = row.metadata || {};
   const admin = createAdminClient();
-  const createdMs = new Date(row.created_at || meta.created_at || Date.now()).getTime();
+  // a resumed card counts from when it was started again
+  const createdMs = new Date(meta.started_at || row.created_at || meta.created_at || Date.now()).getTime();
   // the analysis fee goes back when it fails (or finds nothing) — only the call that flips the row refunds, once
   const fee = Number(meta.reserved) || 0;
   const giveBack = async () => {
@@ -804,10 +806,20 @@ export async function settleClipperJob(row: JobRow, pre?: MotionCheck): Promise<
       .eq("id", row.id).eq("status", "pending").select("id");
     if (flipped?.length) await giveBack();
   };
+  // a hiccup (download, Modal, saving, the job dying) is retried once by itself, from the step it reached, before the
+  // card shows "Gagal" — the client's own fixes (credit, sharing, a fresh link) are left to the "Sambung semula" button
+  const retryOnce = async (reason: string): Promise<boolean> => {
+    if ((Number(meta.auto_resumed) || 0) >= 1 || !clipperAutoResume(reason)) return false;
+    const r = await resumeClipperJob(row, { auto: true, reason }).catch(() => null);
+    // 409 = another poller resumed it a moment ago: handled — this one must not fail the card
+    return !!r && (r.ok || r.status === 409);
+  };
   if (!row.task_id) {
     // a part of a split long video waits while part 1's job cuts and uploads it (a 4-hour cut is GBs)
     if (Date.now() - createdMs > (meta.split ? 40 : 10) * 60_000) {
-      await fail("Analisa tidak bermula — cuba lagi.");
+      const msg = "Analisa tidak bermula — cuba lagi.";
+      if (await retryOnce(msg)) return { state: "pending" };
+      await fail(msg);
       return { state: "settled", status: "failed" };
     }
     return { state: "pending" };
@@ -820,18 +832,28 @@ export async function settleClipperJob(row: JobRow, pre?: MotionCheck): Promise<
     // GPUs together (Modal's own 2-h ceiling on analyze_job still ends a stuck one first)
     const splitMs = meta.split ? SPLIT_STALE_EXTRA_MS : 0;
     if (Date.now() - createdMs > ANALYSE_STALE_MS + splitMs + (liveMs ? liveMs + 15 * 60_000 : 0)) {
-      await fail("Analisa mengambil masa terlalu lama — cuba lagi.");
+      const msg = "Analisa mengambil masa terlalu lama — cuba lagi.";
+      // stuck: stopped first (two runs must not race on one card), then resumed once
+      if ((Number(meta.auto_resumed) || 0) < 1) {
+        await motionCancel(row.task_id).catch(() => null);
+        if (await retryOnce(msg)) return { state: "pending" };
+      }
+      await fail(msg);
       return { state: "settled", status: "failed" };
     }
     return { state: "pending", progress: r.status === "running" ? r.progress ?? null : null };
   }
   if (r.status === "failed") {
-    await fail(String(r.error || "Analisa gagal").slice(0, 500), { ...meta, stage: "failed" });
+    const msg = String(r.error || "Analisa gagal").slice(0, 500);
+    if (await retryOnce(msg)) return { state: "pending" };
+    await fail(msg, { ...meta, stage: "failed" });
     return { state: "settled", status: "failed", error: r.error };
   }
   const a = (r.result as any)?.analysis as ClipperAnalysis | undefined;
   if (!a) {
-    await fail("Analisa tidak lengkap — cuba lagi.");
+    const msg = "Analisa tidak lengkap — cuba lagi.";
+    if (await retryOnce(msg)) return { state: "pending" };
+    await fail(msg);
     return { state: "settled", status: "failed" };
   }
   const found = !!a.clips?.length;
@@ -848,4 +870,86 @@ export async function settleClipperJob(row: JobRow, pre?: MotionCheck): Promise<
   // no clip found: nothing delivered — the fee goes back
   if (!found) await giveBack();
   return { state: "settled", status: "done" };
+}
+
+// ── resume an analysis ("🔄 Sambung semula" / the automatic retry) ──────────
+
+type ResumeRow = JobRow & { reference_url?: string | null };
+
+/** The source a resumed card's job starts from: its own; part 1 of a split source only its own range [0, end] (no
+ *  second split); a part 2…n its range of the original (part 1's source — a LIVE replay's playlist, the Drive file,
+ *  the upload, the recording). The job itself prefers what the failed run saved — its checkpoint, its copy of the
+ *  source (modal_motion.py _clip_resume). */
+async function resumeSource(row: ResumeRow): Promise<Record<string, unknown>> {
+  const meta = row.metadata || {};
+  const src = meta.source || {};
+  const sp = meta.split;
+  if (!sp?.group || !(Number(sp.of) > 1)) return { type: src.type, url: src.url, name: src.name };
+  const range = [Number(sp.start) || 0, Number(sp.end) || 0];
+  if (Number(sp.part) <= 1) return { type: src.type, url: src.url, name: src.name, range };
+  const { data: g } = await createAdminClient().from("history").select("source:metadata->source").eq("id", sp.group).maybeSingle();
+  const gs = ((g as any)?.source || {}) as { type?: string; url?: string };
+  return {
+    type: gs.type || "upload",
+    url: gs.type === "tiktok" ? gs.url || row.reference_url || "" : gs.url || "",
+    name: src.name, range, group_id: sp.group,
+  };
+}
+
+/** Start an analysis card again from where it got to. `auto` (settle's one automatic retry): the row is still pending
+ *  and keeps its held fee and token — the dead call is swapped for a new one (claimed first, so several pollers start
+ *  only one). Otherwise ("🔄 Sambung semula" on a failed card): its fee was given back, so the first block is held
+ *  again and the job holds the rest by its length, like a new analysis. */
+export async function resumeClipperJob(row: ResumeRow, opts: { auto?: boolean; reason?: string } = {}): Promise<{ ok: true } | { ok: false; error: string; status: number }> {
+  const admin = createAdminClient();
+  const meta = row.metadata || {};
+  const source = await resumeSource(row);
+  const now = new Date().toISOString();
+  let next: Record<string, any>;
+  let held: number;
+  if (opts.auto) {
+    next = { ...meta, stage: "queued", auto_resumed: (Number(meta.auto_resumed) || 0) + 1, started_at: now,
+      resume_reason: String(opts.reason || "").slice(0, 300) };
+    held = Number(meta.reserved) || 0;
+    let q = admin.from("history").update({ task_id: null, metadata: next }).eq("id", row.id).eq("status", "pending");
+    q = row.task_id ? q.eq("task_id", row.task_id) : q.is("task_id", null);
+    const { data: claimed } = await q.select("id");
+    if (!claimed?.length) return { ok: false, error: "already resumed", status: 409 };
+  } else {
+    held = (await clipperFees()).analysis;
+    if (!(await reserveCredit(row.user_id, "clipper", held, row.id))) {
+      return { ok: false, error: "Kredit tidak mencukupi — sila top up.", status: 402 };
+    }
+    // the length-based fee is worked out again by the job (phase "fee")
+    const { fee_blocks: _fb, source_sec: _ss, analysis: _an, resume_reason: _rr, ...rest } = meta;
+    void _fb; void _ss; void _an; void _rr;
+    next = { ...rest, stage: "queued", reserved: held, plan_token: newPlanToken(), resumed: (Number(meta.resumed) || 0) + 1, started_at: now };
+    const { data: flipped } = await admin.from("history").update({ status: "pending", error_message: null, cost: held, task_id: null, metadata: next })
+      .eq("id", row.id).eq("status", "failed").select("id");
+    if (!flipped?.length) {
+      await refundReserved(row.user_id, "clipper", held, row.id);
+      return { ok: false, error: "Analisa ini sedang disambung.", status: 409 };
+    }
+  }
+  const start = await motionStart({
+    flow: "clip-analyze",
+    history_id: row.id,
+    user_id: row.user_id,
+    source,
+    options: cleanOptions(meta.options),
+    plan_url: `${siteUrl()}/api/clipper/plan`,
+    vision_url: `${siteUrl()}/api/clipper/vision`,
+    plan_token: next.plan_token,
+    resume: true,
+    ...(source.type === "youtube" ? { yt_auth: await clipperYoutubeAuth() } : {}),
+  });
+  if (!start.ok) {
+    const msg = `Gagal sambung analisa: ${start.error}`;
+    const { data: flipped } = await admin.from("history").update({ status: "failed", cost: 0, error_message: msg, metadata: { ...next, stage: "failed" } })
+      .eq("id", row.id).eq("status", "pending").select("id");
+    if (flipped?.length && held > 0) await refundReserved(row.user_id, "clipper", held, row.id);
+    return { ok: false, error: msg, status: 502 };
+  }
+  await admin.from("history").update({ task_id: start.callId }).eq("id", row.id).eq("status", "pending").is("task_id", null);
+  return { ok: true };
 }

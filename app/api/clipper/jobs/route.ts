@@ -3,6 +3,7 @@ import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { motionCheck, type MotionProgress } from "@/lib/motion";
 import { CLIPPER_JOB_TAB, CLIPPER_TAB, clipSourceKey, settleClipperJob } from "@/lib/clipper";
+import { clipperCanResume } from "@/lib/clipper-stage";
 
 // GET /api/clipper/jobs?project_id= — the client's CLIPPER analyses (newest first). Pending ones are checked on
 // Modal and settled right here, so the list updates within seconds of the director finishing.
@@ -86,6 +87,11 @@ export async function GET(req: Request) {
       live: r.metadata?.live ? { max_sec: Number(r.metadata.live.max_sec) || 0, stop_at: r.metadata.live.stop_at ?? null } : null,
       rec: typeof progress[r.id]?.rec === "number" ? progress[r.id]!.rec : null,
       error: r.error_message,
+      // a failed card that "🔄 Sambung semula" can start again from where it got to
+      canResume: r.status === "failed" && clipperCanResume(r.error_message),
+      // started again (by the client / an admin) or retried by itself after a hiccup
+      resumed: Number(r.metadata?.resumed) || 0,
+      autoResumed: Number(r.metadata?.auto_resumed) || 0,
       created_at: r.created_at,
       source: r.metadata?.source ?? null,
       options: r.metadata?.options ?? null,

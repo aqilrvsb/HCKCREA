@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { newPlanToken, tokenMatches } from "@/lib/motion";
+import { motionCancel, newPlanToken, tokenMatches } from "@/lib/motion";
 import { withDeadline } from "@/lib/openrouter";
 import { CLIP_REPLAY_MAX_SEC, CLIP_SOURCE_MAX_SEC, CLIPPER_JOB_TAB, cleanOptions, clipHms, clipperAnalysisFee, clipperFees, clipperSplitPlan, directClips, type HeatPoint, type Line } from "@/lib/clipper";
 import { refundReserved, reserveCredit } from "@/lib/deduct";
@@ -172,7 +172,8 @@ async function splitReport(row: SplitRow, b: any) {
     const { data: flipped } = await admin.from("history").update({
       status: "failed", cost: 0, error_message: `Gagal sediakan bahagian ini: ${String(b?.error || "ralat").slice(0, 200)}`,
       metadata: { ...meta, stage: "failed", reserved: 0 },
-    }).eq("id", row.id).eq("status", "pending").select("id");
+    // (a part already started again by itself — settle's automatic retry — keeps running)
+    }).eq("id", row.id).eq("status", "pending").is("task_id", null).select("id");
     const held = Number(meta.reserved) || 0;
     if (flipped?.length && held > 0) await refundReserved(row.user_id, "clipper", held, row.id);
     return NextResponse.json({ ok: true });
@@ -182,8 +183,12 @@ async function splitReport(row: SplitRow, b: any) {
   if (!/^fc-[A-Za-z0-9]+$/.test(callId) || !/^https:\/\//.test(url)) return NextResponse.json({ ok: false, error: "call_id + url required" }, { status: 400 });
   const { data: parent } = await admin.from("history").select("task_id").eq("id", meta.split.group).maybeSingle();
   const acc = String(parent?.task_id || "").split("@")[1];
-  const { error } = await admin.from("history").update({ task_id: acc ? `${callId}@${acc}` : callId, reference_url: url })
-    .eq("id", row.id).eq("status", "pending").is("task_id", null);
+  const taskId = acc ? `${callId}@${acc}` : callId;
+  const { data: set, error } = await admin.from("history").update({ task_id: taskId, reference_url: url })
+    .eq("id", row.id).eq("status", "pending").is("task_id", null).select("id");
   if (error) return NextResponse.json({ ok: false, error: error.message }, { status: 500 });
+  // the part was already started again by itself (settle's automatic retry, after waiting too long for part 1):
+  // this second run must not race it on the same card
+  if (!set?.length) await motionCancel(taskId).catch(() => null);
   return NextResponse.json({ ok: true });
 }

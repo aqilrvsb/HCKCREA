@@ -4,6 +4,7 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { malaysiaDayToUtcRange } from "@/lib/date-util";
 import { motionCheck, type MotionProgress } from "@/lib/motion";
 import { CLIPPER_JOB_TAB, CLIPPER_TAB, settleClipperJob } from "@/lib/clipper";
+import { clipperCanResume } from "@/lib/clipper-stage";
 
 // GET /api/admin/clipper?start=YYYY-MM-DD&end=YYYY-MM-DD — admin CLIPPER monitor (like /api/admin/motion): every
 // CLIPPER analysis and every rendered clip (all clients) in the Malaysia-day range — running / done / failed.
@@ -22,7 +23,8 @@ const JOB_COLS = "id, user_id, status, cost, duration, created_at, task_id, erro
   + "source_sec:metadata->>source_sec, split:metadata->split, live:metadata->live, a_title:metadata->analysis->>title, "
   + "a_duration:metadata->analysis->>duration, a_cap:metadata->analysis->>caption_source, a_director:metadata->analysis->>director, "
   + "a_plan_error:metadata->analysis->>plan_error, a_clips:metadata->analysis->clips, a_thumb:metadata->analysis->>thumb, "
-  + "a_lang:metadata->analysis->>language, a_media:metadata->analysis->>media_url";
+  + "a_lang:metadata->analysis->>language, a_media:metadata->analysis->>media_url, "
+  + "resumed:metadata->>resumed, auto_resumed:metadata->>auto_resumed, resume_reason:metadata->>resume_reason";
 const CLIP_COLS = "id, user_id, status, cost, duration, created_at, task_id, error_message, output_url, prompt, "
   + "clipper:metadata->clipper, render:metadata->render, stage:metadata->>stage, reserved:metadata->>reserved, "
   + "poster:metadata->>poster_url, director:metadata->plan->>director, plan_ms:metadata->plan->>ms, "
@@ -154,6 +156,11 @@ export async function GET(req: Request) {
       // the source video as saved for this analysis (B2) — playable on the row
       media: str(j.a_media),
       rendered: rendered.get(String(j.id)) ?? { done: 0, total: 0, list: [] },
+      // "🔄 Sambung semula": a failed analysis that can go on from its last step (not a problem with the video itself)
+      canResume: j.status === "failed" && clipperCanResume(j.error_message),
+      resumed: num(j.resumed) ?? 0,
+      autoResumed: num(j.auto_resumed) ?? 0,
+      resumeReason: str(j.resume_reason),
     };
   });
 

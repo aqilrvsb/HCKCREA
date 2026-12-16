@@ -583,6 +583,26 @@ export async function motionStop(taskId: string): Promise<{ ok: boolean; error?:
   }
 }
 
+/** CLIPPER: stop a Modal job for good (a stuck analysis, before its card is resumed — two runs must not race on one
+ *  card). Best effort: a job that already ended answers ok too. */
+export async function motionCancel(taskId: string): Promise<{ ok: boolean; error?: string }> {
+  const { callId, account } = splitTaskId(taskId);
+  const cfg = (await getMotionAccounts({ includeDisabled: true })).find((a) => a.id === account);
+  if (!cfg || !/^fc-[A-Za-z0-9]+$/.test(callId)) return { ok: false, error: "unknown task" };
+  try {
+    const r = await fetch(`${cfg.api_url}/cancel`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ call_id: callId, secret: cfg.secret }),
+      signal: AbortSignal.timeout(20_000),
+    });
+    const j = await r.json().catch(() => ({}));
+    return r.ok && j?.ok ? { ok: true } : { ok: false, error: j?.error || `Modal HTTP ${r.status}` };
+  } catch (e: any) {
+    return { ok: false, error: e?.message || "network" };
+  }
+}
+
 /** Signed one-hour URL the browser POSTs the client video to (Modal → B2).
  *  Vercel caps request bodies at 4.5MB, so the file never touches Next. */
 const VGC_EXTS = ["jpg", "jpeg", "png", "webp", "mp4", "mov", "webm", "m4v", "mp3", "wav", "m4a", "aac", "ogg"];

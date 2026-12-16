@@ -11,7 +11,7 @@
 //      below (Motion engine: 9:16 reframe around the speaker, captions, HyperFrames). Finished clips download one by
 //      one or as a ZIP. "➕ Cari lagi klip" asks the director for more clips from other moments of the same video.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Check, ChevronDown, Copy, Download, Flame, Link2, Loader2, Play, Plus, Radio, ScissorsLineDashed, Search, Square, Trash2, Upload, X } from "lucide-react";
+import { Check, ChevronDown, Copy, Download, Flame, Link2, Loader2, Play, Plus, Radio, RotateCw, ScissorsLineDashed, Search, Square, Trash2, Upload, X } from "lucide-react";
 import ClipPreview, { ClipBrollEditor, ClipCaptionEditor, brollFixFor, type BrollFix, type CapFix } from "./clipper-preview";
 import { MAX_OVERLAY_MEDIA, MAX_OWN_CLIPS, overlayMediaOf, type HookPinChoice, type OverlayMedia, clipKey, clipLength, clipParts, isStitched, partsOverlap, ownClipsOf, overlayNoteOf, overlaySig, type ClipPart, type OverlayStyle, type OwnClip, type VisualMode } from "@/lib/clipper-preview";
 import { uploadOwn } from "@/lib/upload-own";
@@ -65,6 +65,8 @@ type Clip = {
 type Render = { id: string; status: string; url: string | null; title: string; start: number | null };
 type Job = {
   id: string; status: string; stage: string | null; pct: number | null; error: string | null; created_at: string;
+  /** a failed card "🔄 Sambung semula" can start again from where it got to; how often it was (by hand / by itself) */
+  canResume?: boolean; resumed?: number; autoResumed?: number;
   source: { type: SrcType; url: string; name?: string; video_id?: string } | null;
   /** a TikTok LIVE on now: the chosen length (s), when "Berhenti" was pressed; rec = seconds recorded so far */
   live?: { max_sec: number; stop_at?: string | null } | null;
@@ -224,6 +226,9 @@ export default function ClipperTab({ projectId }: { projectId?: string }) {
   const [moreCount, setMoreCount] = useState<5 | 10 | 20>(10);
   // messages about the open analysis (shown by the Jana bar, which stays on screen)
   const [jobMsg, setJobMsg] = useState<{ err?: boolean; text: string } | null>(null);
+  // "🔄 Sambung semula" on a failed card: the card being started again, and what happened
+  const [resuming, setResuming] = useState<string | null>(null);
+  const [resumeMsg, setResumeMsg] = useState<{ id: string; err?: boolean; text: string } | null>(null);
 
   // the studio choices come back next time
   useEffect(() => {
@@ -526,6 +531,24 @@ export default function ClipperTab({ projectId }: { projectId?: string }) {
       setJobMsg({ err: true, text: e?.message || "Gagal mula render" });
     } finally {
       setRendering(false);
+    }
+  }
+
+  // "🔄 Sambung semula": a failed card goes on from the step it reached (what it already downloaded / transcribed is
+  // not done again); the fee is held again and given back if it fails
+  async function resumeJob(j: Job) {
+    setResumeMsg(null);
+    setResuming(j.id);
+    try {
+      const r = await fetch("/api/clipper/resume", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ job_id: j.id }) });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok || !d?.ok) throw new Error(d?.error || "Gagal sambung analisa — cuba lagi.");
+      setResumeMsg({ id: j.id, text: "🔄 Analisa disambung dari langkah terakhir — kad ini akan dikemas kini sendiri." });
+      await load();
+    } catch (e: any) {
+      setResumeMsg({ id: j.id, err: true, text: e?.message || "Gagal sambung analisa — cuba lagi." });
+    } finally {
+      setResuming(null);
     }
   }
 
@@ -873,7 +896,9 @@ export default function ClipperTab({ projectId }: { projectId?: string }) {
 
           {job.status === "pending" && (() => {
             // a TikTok LIVE on now: recording (with its clock and the stop button), then the usual analysis
-            const recording = job.source?.type === "tiktoklive" && (job.stage === "recording" || job.stage === "connecting" || job.stage === "queued") && !job.live?.stop_at;
+            // (a resumed LIVE card no longer records: it goes on from the saved recording)
+            const recording = job.source?.type === "tiktoklive" && !job.resumed && !job.autoResumed
+              && (job.stage === "recording" || job.stage === "connecting" || job.stage === "queued") && !job.live?.stop_at;
             const maxSec = job.live?.max_sec || 0;
             return (
               <div className="rounded-xl p-4 space-y-3" style={{ background: THEME.faint, border: `1px solid ${THEME.soft}` }}>
@@ -910,7 +935,25 @@ export default function ClipperTab({ projectId }: { projectId?: string }) {
               </div>
             );
           })()}
-          {job.status === "failed" && <div className="text-xs text-red-400 font-bold">{job.error || "Analisa gagal."}</div>}
+          {job.status === "failed" && (
+            <div className="rounded-xl p-3 space-y-2" style={{ background: "rgba(239,68,68,0.06)", border: "1px solid rgba(239,68,68,0.3)" }}>
+              <div className="text-xs text-red-400 font-bold">{job.error || "Analisa gagal."}</div>
+              {job.canResume && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <button type="button" disabled={resuming === job.id} onClick={() => void resumeJob(job)}
+                    className="px-3 py-1.5 rounded-lg text-[11px] font-extrabold text-white inline-flex items-center gap-1.5 disabled:opacity-50"
+                    style={{ background: THEME.gradient }}>
+                    {resuming === job.id ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RotateCw className="w-3.5 h-3.5" />}
+                    Sambung semula
+                  </button>
+                  <span className="text-[10px] text-[var(--color-text-muted)]">
+                    Teruskan dari langkah terakhir — video yang sudah dimuat turun / ditranskrip tidak diulang.
+                  </span>
+                </div>
+              )}
+              {resumeMsg?.id === job.id && <div className={`text-[11px] font-bold ${resumeMsg.err ? "text-red-400" : "text-green-500"}`}>{resumeMsg.text}</div>}
+            </div>
+          )}
 
           {job.status === "done" && job.analysis && (
             <>
