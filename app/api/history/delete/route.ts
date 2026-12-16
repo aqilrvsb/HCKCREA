@@ -202,10 +202,12 @@ export async function DELETE(req: Request) {
 
   // A Motion job deleted while still running — or waiting for its script
   // review (2-step flow) — gives back the credit it held (it can't settle any
-  // more — its row is gone).
-  if (target.tab === "motion" && (target.status === "pending" || target.status === "review")) {
+  // more — its row is gone). The same for CLIPPER: a clip render holds its fee
+  // as "motion", an analysis as "clipper" (both in metadata.reserved).
+  const heldAs = ({ motion: "motion", clipper: "motion", "clipper-job": "clipper" } as const)[target.tab as "motion" | "clipper" | "clipper-job"];
+  if (heldAs && (target.status === "pending" || target.status === "review")) {
     const held = Number((target.metadata as { reserved?: unknown } | null)?.reserved) || 0;
-    if (held > 0) await refundReserved(ownerId, "motion", held, id).catch(() => undefined);
+    if (held > 0) await refundReserved(ownerId, heldAs, held, id).catch(() => undefined);
   }
 
   return NextResponse.json({

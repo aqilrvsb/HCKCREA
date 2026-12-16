@@ -16,6 +16,7 @@ import ClipPreview, { ClipBrollEditor, ClipCaptionEditor, brollFixFor, type Brol
 import { MAX_OVERLAY_MEDIA, MAX_OWN_CLIPS, overlayMediaOf, type HookPinChoice, type OverlayMedia, clipKey, clipLength, clipParts, isStitched, partsOverlap, ownClipsOf, overlayNoteOf, overlaySig, type ClipPart, type OverlayStyle, type OwnClip, type VisualMode } from "@/lib/clipper-preview";
 import { uploadOwn } from "@/lib/upload-own";
 import { LOCK_CAPTION_LOOKS } from "@/lib/motion-manual";
+import { CLIPPER_STAGE_LABEL } from "@/lib/clipper-stage";
 import { uploadImage } from "@/lib/upload-image";
 import { withRetry } from "./motion-photo-picker";
 import { uploadToLink } from "@/lib/upload-parts";
@@ -83,12 +84,7 @@ const label = "block text-[10px] uppercase tracking-widest text-[var(--color-tex
 const inputCls = "w-full px-3 py-2 rounded-lg text-sm bg-[var(--color-bg)] outline-none";
 const inputStyle = { border: `1px solid ${THEME.soft}`, color: "var(--color-text)" } as const;
 const PREFS_KEY = "clipper-studio";
-const STAGE: Record<string, string> = {
-  queued: "Dalam giliran", connecting: "Sambung ke LIVE", recording: "Merakam LIVE",
-  source: "Baca video", download: "Muat turun video", split: "Pecah video panjang (Bahagian)", upload: "Simpan video", transcript: "Baca transkrip",
-  audio: "Muat turun audio", speakers: "Kenal pasti penutur & bunyi", director: "AI director pilih klip viral", vision: "AI tengok klip terbaik",
-  save: "Simpan hasil", done: "Siap", failed: "Gagal",
-};
+const STAGE = CLIPPER_STAGE_LABEL;
 
 const on = { background: THEME.gradient, color: "white", boxShadow: `0 4px 12px ${THEME.soft}`, border: "1px solid transparent" };
 const off = { background: "var(--color-bg)", border: "1px solid var(--color-border)", color: "var(--color-text-primary)" };
