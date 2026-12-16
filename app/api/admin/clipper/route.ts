@@ -104,10 +104,13 @@ export async function GET(req: Request) {
     return at > 0 ? s.slice(at + 1) : "main";
   };
 
+  // parts 2…n of a split source are stored as "upload" (their own file / pieces): show part 1's source
+  const typeOf = new Map(jobs.map((j) => [String(j.id), str(obj(j.source)?.type)]));
   const analyses = jobs.map((j) => {
     const src = obj(j.source) ?? {};
     const split = obj(j.split);
     const p = progress[j.id];
+    const fromPart1 = split && Number(split.part) >= 2 ? typeOf.get(String(split.group)) : null;
     return {
       id: j.id,
       email: emailById.get(String(j.user_id)) || "—",
@@ -118,7 +121,7 @@ export async function GET(req: Request) {
       rec: num(p?.rec),
       account: account(j.task_id),
       error: str(j.error_message),
-      sourceType: str(src.type),
+      sourceType: fromPart1 || str(src.type),
       title: str(j.a_title) || str(src.name) || str(j.prompt) || "Video",
       // a link worth opening (a LIVE replay's playlist is not)
       sourceUrl: src.type === "tiktok" ? null : str(src.url),
