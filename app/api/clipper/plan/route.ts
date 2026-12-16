@@ -10,7 +10,7 @@ import { alertAiDown } from "@/lib/ai-down-alert";
 // row's plan_token (only Modal has it). The master director (model_motion — Sonnet 5.5) picks the clips here,
 // so the admin's model / provider settings apply. { phase: "fee", duration } (earlier in the same job, before the
 // GPU work): the length-based part of the analysis fee — see chargeByLength. { phase: "split", duration }: a source
-// longer than one analysis (4 h, up to 10 h; a LIVE replay 50 h) — the other parts' cards are made here (splitLong);
+// longer than one analysis (4 h, up to 10 h; a LIVE replay 80 h) — the other parts' cards are made here (splitLong);
 // the job then starts each part (a file's part is cut and uploaded first; a replay's part downloads its own pieces) and
 // reports it with { phase: "split_started", call_id, url } (or "split_failed").
 export const runtime = "nodejs";

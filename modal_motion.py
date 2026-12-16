@@ -3418,12 +3418,13 @@ def analyze_job(payload: dict) -> dict:
 # One analysis reads at most CLIP_PART_MAX_SEC (the GPU audio engine's and the director's proven size). A longer LIVE /
 # Drive / uploaded video — up to CLIP_MAX_SOURCE_SEC — is split into parts on fee-block edges, each analysed as its own
 # card ("Bahagian k/n") at the same time (owner 2026-12-14: a client's 8-hour LIVE). YouTube stays at one part.
-# A TikTok LIVE replay goes to CLIP_REPLAY_MAX_SEC (owner 2026-12-16: a client's 30-hour LIVE → "50 hours"): it is split
-# on its playlist before anything is downloaded, and each part fetches only its own pieces (50 h ≈ 13 parts, ~75 GB).
-# Mirrors CLIP_PART_MAX_SEC / CLIP_SOURCE_MAX_SEC / CLIP_REPLAY_MAX_SEC in lib/clipper.ts.
+# A TikTok LIVE replay goes to CLIP_REPLAY_MAX_SEC (owner 2026-12-16: a client's 30-hour LIVE → "50 hours", then "80
+# hours"): it is split on its playlist before anything is downloaded, and each part fetches only its own pieces (80 h =
+# 20 parts; the CLIPPER workspace's 10 GPUs run ~5 analyses at once, so ~4 rounds). Mirrors CLIP_PART_MAX_SEC /
+# CLIP_SOURCE_MAX_SEC / CLIP_REPLAY_MAX_SEC in lib/clipper.ts.
 CLIP_PART_MAX_SEC = 4 * 3600
 CLIP_MAX_SOURCE_SEC = 10 * 3600
-CLIP_REPLAY_MAX_SEC = 50 * 3600
+CLIP_REPLAY_MAX_SEC = 80 * 3600
 YUNET_MODEL = "/models/yunet.onnx"
 YT_ID = re.compile(r"(?:youtube\.com/(?:watch\?(?:.*&)?v=|shorts/|live/|embed/)|youtu\.be/)([A-Za-z0-9_-]{11})")
 GD_ID = re.compile(r"(?:/file/d/|[?&]id=|/open\?id=)([A-Za-z0-9_-]{20,})")

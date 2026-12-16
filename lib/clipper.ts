@@ -62,12 +62,12 @@ export function clipperAnalysisFee(fees: { analysis: number; blockMin: number },
 
 /** One analysis reads at most 4 h (the GPU audio engine's and the director's proven size). A longer LIVE / video —
  *  up to CLIP_SOURCE_MAX_SEC, 10 h (owner 2026-12-14: a client's 8-hour LIVE) — is split into parts, each analysed
- *  as its own card ("Bahagian k/n") at the same time. A TikTok LIVE replay goes to CLIP_REPLAY_MAX_SEC, 50 h (owner
- *  2026-12-16: a client's 30-hour LIVE): split on its playlist first, each part downloads only its own pieces (≈ 13
- *  parts). Mirrors CLIP_PART_MAX_SEC / CLIP_MAX_SOURCE_SEC / CLIP_REPLAY_MAX_SEC in modal_motion.py. */
+ *  as its own card ("Bahagian k/n") at the same time. A TikTok LIVE replay goes to CLIP_REPLAY_MAX_SEC, 80 h (owner
+ *  2026-12-16: a client's 30-hour LIVE → 50 h, then 80 h): split on its playlist first, each part downloads only its
+ *  own pieces (80 h = 20 parts). Mirrors CLIP_PART_MAX_SEC / CLIP_MAX_SOURCE_SEC / CLIP_REPLAY_MAX_SEC in modal_motion.py. */
 export const CLIP_PART_MAX_SEC = 4 * 3600;
 export const CLIP_SOURCE_MAX_SEC = 10 * 3600;
-export const CLIP_REPLAY_MAX_SEC = 50 * 3600;
+export const CLIP_REPLAY_MAX_SEC = 80 * 3600;
 
 /** Where a long source is cut: on fee-block edges (whole hours by default), the blocks spread evenly, ≤ 4 h a part —
  *  so the parts' fees add up to exactly the whole video's fee (10 h → 4 h + 3 h + 3 h = 10 blocks). A source within
