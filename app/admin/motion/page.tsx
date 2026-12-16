@@ -8,7 +8,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Clapperboard, Loader2, RefreshCcw, Search, ExternalLink, RotateCw, Trash2 } from "lucide-react";
 import MotionResubmitDialog from "@/app/dashboard/sections/motion-resubmit-dialog";
-import PeekVideo, { peekBox, type Peek } from "@/app/admin/peek-video";
+import PeekVideo, { anchorOf, type Peek } from "@/app/admin/peek-video";
 import { localDateStr } from "@/lib/date-util";
 import { MOTION_STAGE_LABEL } from "@/app/dashboard/sections/motion-progress";
 import { motionStyle } from "@/lib/motion-styles";
@@ -106,7 +106,7 @@ export default function AdminMotionPage() {
   function showPeek(r: MotionRow, el: HTMLElement) {
     if (!r.output) return;
     keepPeek();
-    setPeek({ src: r.output, poster: r.poster, label: `${r.email} · ${r.duration === null ? "" : `${Math.round(r.duration)}s`}`, ...peekBox(el) });
+    setPeek({ src: r.output, poster: r.poster, label: `${r.email} · ${r.duration === null ? "" : `${Math.round(r.duration)}s`}`, anchor: anchorOf(el) });
   }
   const toggleSound = () => setSound((s) => {
     try { localStorage.setItem("motion-monitor:sound", s ? "0" : "1"); } catch { /* storage blocked */ }

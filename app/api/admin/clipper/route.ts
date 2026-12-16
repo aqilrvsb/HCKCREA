@@ -22,10 +22,14 @@ const JOB_COLS = "id, user_id, status, cost, duration, created_at, task_id, erro
   + "source_sec:metadata->>source_sec, split:metadata->split, live:metadata->live, a_title:metadata->analysis->>title, "
   + "a_duration:metadata->analysis->>duration, a_cap:metadata->analysis->>caption_source, a_director:metadata->analysis->>director, "
   + "a_plan_error:metadata->analysis->>plan_error, a_clips:metadata->analysis->clips, a_thumb:metadata->analysis->>thumb, "
-  + "a_lang:metadata->analysis->>language";
+  + "a_lang:metadata->analysis->>language, a_media:metadata->analysis->>media_url";
 const CLIP_COLS = "id, user_id, status, cost, duration, created_at, task_id, error_message, output_url, prompt, "
   + "clipper:metadata->clipper, render:metadata->render, stage:metadata->>stage, reserved:metadata->>reserved, "
-  + "poster:metadata->>poster_url, director:metadata->plan->>director";
+  + "poster:metadata->>poster_url, director:metadata->plan->>director, plan_ms:metadata->plan->>ms, "
+  + "plan_overlays:metadata->plan->overlays, plan_broll:metadata->plan->broll, plan_zooms:metadata->plan->zooms, "
+  + "plan_fixes:metadata->plan->caption_fixes";
+/** Thumbnails of the clips rendered from one analysis shown on its row (the rest: click through to the clips view). */
+const RENDERED_SHOWN = 8;
 
 async function inRange(tab: string, cols: string, start: string | null, end: string | null): Promise<Row[]> {
   const admin = createAdminClient();
@@ -70,17 +74,27 @@ export async function GET(req: Request) {
   }
   const clips = await inRange(CLIPPER_TAB, CLIP_COLS, start, end);
 
-  // clips rendered from each analysis (any date — a client may render days later)
-  const rendered = new Map<string, { done: number; total: number }>();
+  // clips rendered from each analysis (any date — a client may render days later): counts + the newest few, playable
+  type Rendered = { id: string; status: string; title: string; output: string | null; poster: string | null; duration: number | null };
+  const rendered = new Map<string, { done: number; total: number; list: Rendered[] }>();
   const ids = jobs.map((j) => String(j.id));
   for (let i = 0; i < ids.length; i += 100) {
-    const { data } = await admin.from("history").select("status, job:metadata->clipper->>job_id").eq("tab", CLIPPER_TAB)
-      .in("metadata->clipper->>job_id", ids.slice(i, i + 100)).limit(5000);
+    const { data } = await admin.from("history")
+      .select("id, status, duration, output_url, created_at, job:metadata->clipper->>job_id, title:metadata->clipper->>title, poster:metadata->>poster_url")
+      .eq("tab", CLIPPER_TAB).in("metadata->clipper->>job_id", ids.slice(i, i + 100))
+      .order("created_at", { ascending: false }).limit(5000);
     for (const r of (data ?? []) as Row[]) {
       const k = String(r.job || "");
-      const cur = rendered.get(k) ?? { done: 0, total: 0 };
+      const cur = rendered.get(k) ?? { done: 0, total: 0, list: [] };
       cur.total += 1;
       if (r.status === "done") cur.done += 1;
+      if (cur.list.length < RENDERED_SHOWN) {
+        cur.list.push({
+          id: String(r.id), status: String(r.status), title: typeof r.title === "string" && r.title ? r.title : "Klip",
+          output: typeof r.output_url === "string" ? r.output_url : null, poster: typeof r.poster === "string" ? r.poster : null,
+          duration: Number.isFinite(Number(r.duration)) && r.duration !== null ? Number(r.duration) : null,
+        });
+      }
       rendered.set(k, cur);
     }
   }
@@ -137,7 +151,9 @@ export async function GET(req: Request) {
       planError: str(j.a_plan_error),
       language: str(j.a_lang),
       thumb: str(j.a_thumb) || str(j.thumbnail_url),
-      rendered: rendered.get(String(j.id)) ?? { done: 0, total: 0 },
+      // the source video as saved for this analysis (B2) — playable on the row
+      media: str(j.a_media),
+      rendered: rendered.get(String(j.id)) ?? { done: 0, total: 0, list: [] },
     };
   });
 
@@ -167,6 +183,14 @@ export async function GET(req: Request) {
       renderSec: num(r.render_sec),
       fallback: !!r.plan_fallback,
       director: str(c.director),
+      // the AI edit plan (like Motion's): planning time, stickers, B-roll, zooms, captions fixed
+      plan: c.plan_ms !== null || c.plan_overlays !== null || c.plan_broll !== null ? {
+        sec: num(c.plan_ms) !== null ? Math.round(Number(c.plan_ms) / 1000) : null,
+        overlays: Array.isArray(c.plan_overlays) ? c.plan_overlays.length : num(c.plan_overlays),
+        broll: Array.isArray(c.plan_broll) ? c.plan_broll.length : num(c.plan_broll),
+        zooms: Array.isArray(c.plan_zooms) ? c.plan_zooms.length : num(c.plan_zooms),
+        fixes: Array.isArray(c.plan_fixes) ? c.plan_fixes.length : num(c.plan_fixes),
+      } : null,
       output: str(c.output_url),
       poster: str(c.poster),
     };
