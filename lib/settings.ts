@@ -382,6 +382,15 @@ export async function getHappyWanRate(): Promise<number> {
   return Number.isFinite(n) && n > 0 ? n : 0.4; // cost $0.08/s ≈ RM0.33 → RM0.40 = 22% markup (owner 2026-12-12)
 }
 
+// Muse 2 (Original Video, ToAPIs "muse-video-2", 720p, sound) — PER-SECOND rate, cost = per_second × duration
+// (recomputed at settle). ToAPIs charges $0.012/s (≈ RM0.049/s); default RM0.06/s = 22% markup like Seedance /
+// HappyWan (owner 2026-12-12 rule). Admin sets rate_muse2.per_second in /admin/settings.
+export async function getMuse2Rate(): Promise<number> {
+  const v = await getSetting<any>("rate_muse2");
+  const n = Number(v?.per_second);
+  return Number.isFinite(n) && n > 0 ? n : 0.06;
+}
+
 // Gemini Omni Flash 1.1 — PER-SECOND rate. Unlike the (fixed-10s, flat)
 // GeminiOmni above, Flash duration is selectable (4/6/8/10), so cost =
 // per_second × duration, recomputed at settle. Admin sets

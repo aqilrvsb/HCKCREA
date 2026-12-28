@@ -20,6 +20,7 @@ const RATE_META: { key: string; label: string; unit: string }[] = [
   { key: "grok", label: "Grok Imagine (video)", unit: "/ saat" },
   { key: "seedance", label: "Seedance 2.5 Flash (video)", unit: "/ saat" },
   { key: "happywan", label: "HappyWan (video)", unit: "/ saat" },
+  { key: "muse2", label: "Muse 2 (video)", unit: "/ saat" },
   { key: "gemini", label: "GeminiOmni (video)", unit: "/ 10s" },
   // Motion (Buat Iklan + Edit Video) — per SECOND of output video.
   { key: "motion", label: "Motion (video)", unit: "/ saat" },

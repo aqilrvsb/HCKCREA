@@ -45,6 +45,7 @@ export type PriceModelHint =
   | "gemini"
   | "gemini-flash"
   | "happywan"
+  | "muse2"
   | "goyang"
   | "motion";
 
@@ -110,6 +111,11 @@ async function basePriceFor(
     // HappyWan (ToAPIs, Original Video) — PER-SECOND rate (settle multiplies × duration).
     const { getHappyWanRate } = await import("@/lib/settings");
     return await getHappyWanRate();
+  }
+  if (modelHint === "muse2") {
+    // Muse 2 (ToAPIs, Original Video) — PER-SECOND rate (settle multiplies × duration).
+    const { getMuse2Rate } = await import("@/lib/settings");
+    return await getMuse2Rate();
   }
   if (modelHint === "goyang") {
     // Goyang (hand-held product sway, Veo 3.1 Lite) — flat per video.

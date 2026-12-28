@@ -138,6 +138,7 @@ export default function AdminSettings() {
   const [rateSora2, setRateSora2] = useState("");
   const [rateSeedance, setRateSeedance] = useState("");
   const [rateHappyWan, setRateHappyWan] = useState("");
+  const [rateMuse2, setRateMuse2] = useState("");
   // GeminiOmni flat per-10s-video rate. Stored as
   // app_settings.rate_gemini = { per_video_10s: number }. /api/gemini/rate
   // serves this to the Original Video tab's GeminiOmni cost preview.
@@ -268,7 +269,12 @@ export default function AdminSettings() {
   const [happywanFallbackCount, setHappywanFallbackCount] = useState(10);
   const [happywanMainSlots, setHappywanMainSlots] = useState<SlotV[]>([]);
   const [happywanFallbackSlots, setHappywanFallbackSlots] = useState<SlotV[]>([]);
-  const [savingMfSlots, setSavingMfSlots] = useState<"video" | "image" | "grok" | "cinema" | "sora2" | "gemini" | "gemini-flash" | "seedance" | "happywan" | null>(null);
+  // Muse 2 (2026-12-28) — own cascade pool, ToAPIs only.
+  const [muse2MainCount, setMuse2MainCount] = useState(10);
+  const [muse2FallbackCount, setMuse2FallbackCount] = useState(10);
+  const [muse2MainSlots, setMuse2MainSlots] = useState<SlotV[]>([]);
+  const [muse2FallbackSlots, setMuse2FallbackSlots] = useState<SlotV[]>([]);
+  const [savingMfSlots, setSavingMfSlots] = useState<"video" | "image" | "grok" | "cinema" | "sora2" | "gemini" | "gemini-flash" | "seedance" | "happywan" | "muse2" | null>(null);
   const [mfSlotsMsg, setMfSlotsMsg] = useState<string | null>(null);
 
   // Per-feature model overrides — cascade with main + fallback. Admin
@@ -471,6 +477,7 @@ export default function AdminSettings() {
         if (row.key === "rate_motion") setRateMotion(fmt(row.value?.per_second));
         if (row.key === "rate_seedance") setRateSeedance(fmt(row.value?.per_second));
         if (row.key === "rate_happywan") setRateHappyWan(fmt(row.value?.per_second));
+        if (row.key === "rate_muse2") setRateMuse2(fmt(row.value?.per_second));
         if (row.key === "fairytale_image_model") {
           setStorytellingModel(String(row.value?.model || ""));
         }
@@ -772,13 +779,32 @@ export default function AdminSettings() {
           const cnt = (list.find((r) => r.key === "happywan_fallback_count")?.value?.count) || 10;
           setHappywanFallbackSlots(fitArr<SlotV>(arr, cnt, allowedV));
         }
+        // Muse 2 cascade
+        if (row.key === "muse2_main_count") {
+          const n = Number(row.value?.count);
+          if (Number.isFinite(n) && n >= 1) setMuse2MainCount(Math.floor(n));
+        }
+        if (row.key === "muse2_fallback_count") {
+          const n = Number(row.value?.count);
+          if (Number.isFinite(n) && n >= 1) setMuse2FallbackCount(Math.floor(n));
+        }
+        if (row.key === "muse2_main_slots") {
+          const arr = Array.isArray(row.value?.slots) ? row.value.slots : [];
+          const cnt = (list.find((r) => r.key === "muse2_main_count")?.value?.count) || 10;
+          setMuse2MainSlots(fitArr<SlotV>(arr, cnt, allowedV));
+        }
+        if (row.key === "muse2_fallback_slots") {
+          const arr = Array.isArray(row.value?.slots) ? row.value.slots : [];
+          const cnt = (list.find((r) => r.key === "muse2_fallback_count")?.value?.count) || 10;
+          setMuse2FallbackSlots(fitArr<SlotV>(arr, cnt, allowedV));
+        }
       }
     } finally {
       setLoading(false);
     }
   }
 
-  async function saveMainFallback(asset: "video" | "image" | "grok" | "cinema" | "sora2" | "gemini" | "gemini-flash" | "seedance" | "happywan") {
+  async function saveMainFallback(asset: "video" | "image" | "grok" | "cinema" | "sora2" | "gemini" | "gemini-flash" | "seedance" | "happywan" | "muse2") {
     setSavingMfSlots(asset);
     setMfSlotsMsg(null);
     try {
@@ -791,6 +817,7 @@ export default function AdminSettings() {
         : asset === "gemini-flash" ? geminiFlashMainCount
         : asset === "seedance" ? seedanceMainCount
         : asset === "happywan" ? happywanMainCount
+        : asset === "muse2" ? muse2MainCount
         : cinemaMainCount;
       const fbCount =
         asset === "video" ? videoFallbackCount
@@ -801,6 +828,7 @@ export default function AdminSettings() {
         : asset === "gemini-flash" ? geminiFlashFallbackCount
         : asset === "seedance" ? seedanceFallbackCount
         : asset === "happywan" ? happywanFallbackCount
+        : asset === "muse2" ? muse2FallbackCount
         : cinemaFallbackCount;
       const main =
         asset === "video" ? videoMainSlots
@@ -811,6 +839,7 @@ export default function AdminSettings() {
         : asset === "gemini-flash" ? geminiFlashMainSlots
         : asset === "seedance" ? seedanceMainSlots
         : asset === "happywan" ? happywanMainSlots
+        : asset === "muse2" ? muse2MainSlots
         : cinemaMainSlots;
       const fb =
         asset === "video" ? videoFallbackSlots
@@ -821,6 +850,7 @@ export default function AdminSettings() {
         : asset === "gemini-flash" ? geminiFlashFallbackSlots
         : asset === "seedance" ? seedanceFallbackSlots
         : asset === "happywan" ? happywanFallbackSlots
+        : asset === "muse2" ? muse2FallbackSlots
         : cinemaFallbackSlots;
       const calls = [
         { key: `${asset}_main_count`, value: { count: mainCount } },
@@ -938,6 +968,14 @@ export default function AdminSettings() {
           body: JSON.stringify({
             key: "rate_happywan",
             value: { per_second: num(rateHappyWan, 0.40) },
+          }),
+        }),
+        fetch("/api/admin/settings", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            key: "rate_muse2",
+            value: { per_second: num(rateMuse2, 0.06) },
           }),
         }),
       ]);
@@ -1562,6 +1600,7 @@ export default function AdminSettings() {
     "rate_grok",
     "rate_seedance",
     "rate_happywan",
+    "rate_muse2",
     "seedance_rate",
     "cinema_rate_per_sec",
     // Sora 2 rate — exposed via the dedicated "Model Pricing" card above.
@@ -1608,6 +1647,8 @@ export default function AdminSettings() {
     "seedance_fallback_counter",
     "happywan_rotation_counter",
     "happywan_fallback_counter",
+    "muse2_rotation_counter",
+    "muse2_fallback_counter",
     "image_rotation_counter",
     "image_fallback_counter",
     "last_auto_resubmit_run",
@@ -1697,6 +1738,10 @@ export default function AdminSettings() {
     "happywan_main_slots",
     "happywan_fallback_count",
     "happywan_fallback_slots",
+    "muse2_main_count",
+    "muse2_main_slots",
+    "muse2_fallback_count",
+    "muse2_fallback_slots",
   ]);
 
   const grouped = useMemo(() => {
@@ -1731,7 +1776,7 @@ export default function AdminSettings() {
           Admin can grow / shrink each list with + / - buttons. */}
       {(() => {
         const assets: Array<{
-          asset: "video" | "image" | "grok" | "cinema" | "sora2" | "gemini" | "gemini-flash" | "seedance" | "happywan";
+          asset: "video" | "image" | "grok" | "cinema" | "sora2" | "gemini" | "gemini-flash" | "seedance" | "happywan" | "muse2";
           color: string;
           options: { value: string; label: string }[];
           mainCount: number;
@@ -1990,6 +2035,23 @@ export default function AdminSettings() {
             setMainSlots: (s) => setHappywanMainSlots(s as SlotV[]),
             fbSlots: happywanFallbackSlots,
             setFbSlots: (s) => setHappywanFallbackSlots(s as SlotV[]),
+          },
+          {
+            // Muse 2 (Original Video, 2026-12-28) — ToAPIs only.
+            asset: "muse2",
+            color: "#6366f1", // indigo — matches the Muse 2 chip theme
+            options: [
+              { value: "p10", label: "P10 — ToAPIs (Muse 2) ★" },
+              { value: "none", label: "— None —" },
+            ],
+            mainCount: muse2MainCount,
+            setMainCount: setMuse2MainCount,
+            fbCount: muse2FallbackCount,
+            setFbCount: setMuse2FallbackCount,
+            mainSlots: muse2MainSlots,
+            setMainSlots: (s) => setMuse2MainSlots(s as SlotV[]),
+            fbSlots: muse2FallbackSlots,
+            setFbSlots: (s) => setMuse2FallbackSlots(s as SlotV[]),
           },
         ];
         return (
@@ -2326,6 +2388,23 @@ export default function AdminSettings() {
                 onChange={(e) => setRateHappyWan(e.target.value)}
                 className="input !pl-10"
                 placeholder="0.40"
+              />
+            </div>
+          </div>
+          <div>
+            <label className="block text-xs font-mono uppercase tracking-wider text-[var(--color-text-muted)] font-bold mb-1.5 flex items-center gap-1.5">
+              <Film className="w-3.5 h-3.5" /> Muse 2 <span className="text-[10px] font-normal text-[var(--color-text-muted)]">/ second (cost ≈ RM0.049)</span>
+            </label>
+            <div className="relative">
+              <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs font-bold text-[var(--color-text-muted)]">RM</span>
+              <input
+                type="number"
+                min="0"
+                step="0.01"
+                value={rateMuse2}
+                onChange={(e) => setRateMuse2(e.target.value)}
+                className="input !pl-10"
+                placeholder="0.06"
               />
             </div>
           </div>

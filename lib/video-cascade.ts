@@ -44,6 +44,8 @@ import {
   getSeedanceFallbackSlots,
   getHappyWanMainSlots,
   getHappyWanFallbackSlots,
+  getMuse2MainSlots,
+  getMuse2FallbackSlots,
   nextMainStartIndex,
   nextFallbackStartIndex,
   slotToProvider,
@@ -93,7 +95,7 @@ export type VideoCascadeInput = {
    *  cascade (p1 + p6). "gemini" routes through the GeminiOmni cascade
    *  (p2-a + p2-b at launch). Each asset has independent slot lists +
    *  round-robin counters in lib/cascade-rotation.ts. */
-  asset?: "video" | "grok" | "cinema" | "sora2" | "gemini" | "gemini-flash" | "seedance" | "happywan";
+  asset?: "video" | "grok" | "cinema" | "sora2" | "gemini" | "gemini-flash" | "seedance" | "happywan" | "muse2";
 };
 
 export type VideoCascadeTierLog = {
@@ -233,7 +235,7 @@ async function fireVideoSlot(slot: SlotProvider, input: VideoCascadeInput, promp
       };
     }
     if (slot === "p10") {
-      // ToAPIs (lib/p10.ts) — Omni 1.2, Grok 1.5, Seedance 2.5 Flash, HappyWan, Muse, Veo Lite. The cascade's model
+      // ToAPIs (lib/p10.ts) — Omni 1.2, Grok 1.5, Seedance 2.5 Flash, HappyWan, Muse 2, Muse, Veo Lite. The cascade's model
       // id picks which one.
       const { p10CreateVideo } = await import("@/lib/p10");
       const r = await p10CreateVideo({ prompt, model: primaryModel, aspectRatio, imageUrls, imageMode, durationMode, refVideoUrl });
@@ -296,7 +298,9 @@ export async function generateVideoWithCascade(
                 ? getSeedanceMainSlots
                 : asset === "happywan"
                   ? getHappyWanMainSlots
-                  : getVideoMainSlots;
+                  : asset === "muse2"
+                    ? getMuse2MainSlots
+                    : getVideoMainSlots;
   const getFbs =
     asset === "grok"
       ? getGrokFallbackSlots
@@ -312,7 +316,9 @@ export async function generateVideoWithCascade(
                 ? getSeedanceFallbackSlots
                 : asset === "happywan"
                   ? getHappyWanFallbackSlots
-                  : getVideoFallbackSlots;
+                  : asset === "muse2"
+                    ? getMuse2FallbackSlots
+                    : getVideoFallbackSlots;
 
   // SINGLE-SHOT per user direction. Two modes:
   //   retry=false (initial fire): pick ONE main slot via round-robin

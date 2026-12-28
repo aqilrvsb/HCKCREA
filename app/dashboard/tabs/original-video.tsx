@@ -46,7 +46,7 @@ async function readJsonSafe(r: Response): Promise<any> {
 // provider pulls from its own admin-configured slot pool.
 
 type Status = "idle" | "submitting" | "failed";
-type Provider = "veo" | "grok" | "sora2" | "gemini" | "gemini-flash" | "seedance" | "happywan" | "goyang";
+type Provider = "veo" | "grok" | "sora2" | "gemini" | "gemini-flash" | "seedance" | "happywan" | "muse2" | "goyang";
 // "video" = GeminiOmni Video Reference (upload a source video, no images).
 type ImageMode = "text" | "frame" | "ingredient" | "video";
 
@@ -135,6 +135,14 @@ const PROVIDER_THEME: Record<
     gradient: "linear-gradient(135deg, #34d399, #059669)",
     emoji: "🌀",
   },
+  muse2: {
+    // Muse Video 2 (ToAPIs, owner 2026-12-28) — indigo, its own cascade pool (asset='muse2'). Not Goyang's Muse.
+    primary: "#6366f1",
+    soft: "rgba(99,102,241,0.25)",
+    faint: "rgba(99,102,241,0.08)",
+    gradient: "linear-gradient(135deg, #818cf8, #4f46e5)",
+    emoji: "🎨",
+  },
 };
 
 // Per-provider image-mode availability. Per user direction every
@@ -167,6 +175,8 @@ const PROVIDER_MODES: Record<Provider, ImageMode[]> = {
   // Seedance 2.5 Flash + HappyWan (ToAPIs, 2026-12-12): references (≤ 5), text and start (+ end) frame.
   seedance: ["ingredient", "text", "frame"],
   happywan: ["ingredient", "text", "frame"],
+  // Muse 2 (2026-12-28): references (≤ 5 here, ToAPIs takes 20), text and start (+ end) frame.
+  muse2: ["ingredient", "text", "frame"],
   // Goyang: product photos only (1–3) — the server draws the hand-holding start frame from them. The own-start-frame
   // mode was removed from the tab (owner 2026-12-11); the server still accepts it for old rows / retries.
   goyang: ["ingredient"],
@@ -193,6 +203,7 @@ const PROVIDER_ASPECTS: Record<Provider, string[]> = {
   "gemini-flash": ["9:16", "16:9"],
   seedance: ["9:16", "16:9", "1:1", "3:4", "4:3", "21:9"],
   happywan: ["9:16", "16:9", "1:1", "3:4", "4:3", "21:9"],
+  muse2: ["9:16", "16:9", "1:1", "3:4", "4:3", "2:3", "3:2", "21:9"],
   goyang: ["9:16", "16:9"],
 };
 
@@ -208,9 +219,9 @@ function getRefCap(provider: Provider, mode: ImageMode): number {
   // frame: Veo + Seedance + GeminiOmni accept start+end (2 images);
   // Sora 2 + Grok 1.5 accept a single first frame.
   if (mode === "frame")
-    return provider === "veo" || provider === "seedance" || provider === "happywan" || provider === "gemini" || provider === "gemini-flash" ? 2 : 1;
+    return provider === "veo" || provider === "seedance" || provider === "happywan" || provider === "muse2" || provider === "gemini" || provider === "gemini-flash" ? 2 : 1;
   // ingredient — Seedance 2.5 Flash takes ≤ 30 references and HappyWan ≤ 50; 5 slots here.
-  if (provider === "seedance" || provider === "happywan") return 5;
+  if (provider === "seedance" || provider === "happywan" || provider === "muse2") return 5;
   // Gemini Omni Flash 1.1 r2v accepts 1-7 refs; capped at 3 for UX parity.
   if (provider === "gemini-flash") return 3;
   // GeminiOmni (gemini-omni-i2v) rejects >2 frame images — cap at 2 so the
@@ -275,6 +286,8 @@ export default function OriginalVideoTab({
   const [seedanceRatePerSec, setSeedanceRatePerSec] = useState<number | null>(null);
   // HappyWan — per-second rate (rate_happywan.per_second).
   const [happywanRatePerSec, setHappywanRatePerSec] = useState<number | null>(null);
+  // Muse 2 — per-second rate (rate_muse2.per_second).
+  const [muse2RatePerSec, setMuse2RatePerSec] = useState<number | null>(null);
   // 🎐 Goyang — flat per-video rate (rate_goyang.per_video) + the product name it puts in the prompts.
   const [goyangRate, setGoyangRate] = useState<number | null>(null);
   const [goyangProduct, setGoyangProduct] = useState("");
@@ -641,6 +654,12 @@ export default function OriginalVideoTab({
         if (!cancel && typeof d?.rate === "number") setHappywanRatePerSec(d.rate);
       })
       .catch(() => {});
+    fetch("/api/muse2/rate", { cache: "no-store" })
+      .then((r) => r.json())
+      .then((d) => {
+        if (!cancel && typeof d?.rate === "number") setMuse2RatePerSec(d.rate);
+      })
+      .catch(() => {});
     return () => {
       cancel = true;
     };
@@ -679,6 +698,8 @@ export default function OriginalVideoTab({
     }
     // HappyWan — slider 2-15s, default 5 when switching in.
     if (provider === "happywan" && (duration < 2 || duration > 15)) setDuration(5);
+    // Muse 2 — slider 4-30s, default 8 when switching in.
+    if (provider === "muse2" && (duration < 4 || duration > 30)) setDuration(8);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [provider]);
 
@@ -724,6 +745,8 @@ export default function OriginalVideoTab({
     estCost = (seedanceRatePerSec * duration).toFixed(2);
   } else if (provider === "happywan" && happywanRatePerSec != null) {
     estCost = (happywanRatePerSec * duration).toFixed(2);
+  } else if (provider === "muse2" && muse2RatePerSec != null) {
+    estCost = (muse2RatePerSec * duration).toFixed(2);
   }
 
   async function ensurePublicUrl(v: string): Promise<string> {
@@ -813,7 +836,7 @@ export default function OriginalVideoTab({
           aspect_ratio: aspect,
           // Cinema route uses "text" / "frame" / "ingredient" directly.
           image_mode: imageMode,
-          model: provider, // "veo" | "grok" | "sora2" | "gemini" | "seedance" | "happywan"
+          model: provider, // "veo" | "grok" | "sora2" | "gemini" | "seedance" | "happywan" | "muse2"
           // Tag so history grid can route this row into the Original
           // Video tab (separate from legacy Cinema / Grok rows).
           feature: "original-video",
@@ -890,10 +913,10 @@ export default function OriginalVideoTab({
           {/* Seedance 2.0 shown here per user direction 2026-07-15 (Reference
               to Video — same reference flow as GeminiOmni + a seconds slider).
               Grok = Grok Imagine 1.5 Preview (image-to-video, 1-15s, 720p). */}
-          {(["veo", "sora2", "gemini", "gemini-flash", "grok", "seedance", "happywan", "goyang"] as const)
+          {(["veo", "sora2", "gemini", "gemini-flash", "grok", "seedance", "happywan", "muse2", "goyang"] as const)
             // All on ToAPIs: Omni 1.2, Grok 1.5, Seedance 2.5 Flash + HappyWan (owner 2026-12-12) and Goyang — Veo,
             // Sora 2 and Omni Flash stay hidden.
-            .filter((p: Provider): boolean => p === "gemini" || p === "grok" || p === "seedance" || p === "happywan" || p === "goyang")
+            .filter((p: Provider): boolean => p === "gemini" || p === "grok" || p === "seedance" || p === "happywan" || p === "muse2" || p === "goyang")
             .map((p) => {
             const active = provider === p;
             const t = PROVIDER_THEME[p];
@@ -931,6 +954,8 @@ export default function OriginalVideoTab({
                           ? "Seedance 2.5"
                           : p === "happywan"
                             ? "HappyWan"
+                          : p === "muse2"
+                            ? "Muse 2"
                           : p === "goyang"
                             ? "Goyang"
                             : "Grok 1.5"}
@@ -1026,7 +1051,7 @@ export default function OriginalVideoTab({
             Both providers support i2v with start+end frame (Veo
             cfg.videoI2V / Seedance seedance-2.0-mini-lite-i2v). Identical
             2-slot UI — slot 0 = start (required), slot 1 = end (optional). */}
-        {(provider === "veo" || provider === "seedance" || provider === "happywan" || provider === "gemini" || provider === "gemini-flash") &&
+        {(provider === "veo" || provider === "seedance" || provider === "happywan" || provider === "muse2" || provider === "gemini" || provider === "gemini-flash") &&
           imageMode === "frame" && (
             <div className="mb-4 grid grid-cols-2 gap-3">
               <FrameZone
@@ -1757,12 +1782,12 @@ export default function OriginalVideoTab({
                 Fixed 15s · 720p
               </div>
             )}
-            {(provider === "seedance" || provider === "happywan") && (
+            {(provider === "seedance" || provider === "happywan" || provider === "muse2") && (
               <>
                 <input
                   type="range"
-                  min={provider === "seedance" ? 4 : 2}
-                  max={15}
+                  min={provider === "happywan" ? 2 : 4}
+                  max={provider === "muse2" ? 30 : 15}
                   step={1}
                   value={duration}
                   onChange={(e) => setDuration(Number(e.target.value))}
@@ -1821,7 +1846,7 @@ export default function OriginalVideoTab({
               <Loader2 className="w-4 h-4 animate-spin" /> Generating…
             </span>
           ) : (
-            `${theme.emoji} Generate ${provider === "veo" ? "Veo" : provider === "grok" ? "Grok" : provider === "sora2" ? "Sora 2" : provider === "gemini" ? "Omni 1.2" : provider === "gemini-flash" ? "Omni Flash" : provider === "goyang" ? "Goyang" : provider === "happywan" ? "HappyWan" : "Seedance 2.5"} Video${estCost ? ` · ~RM${estCost}` : ""}`
+            `${theme.emoji} Generate ${provider === "veo" ? "Veo" : provider === "grok" ? "Grok" : provider === "sora2" ? "Sora 2" : provider === "gemini" ? "Omni 1.2" : provider === "gemini-flash" ? "Omni Flash" : provider === "goyang" ? "Goyang" : provider === "happywan" ? "HappyWan" : provider === "muse2" ? "Muse 2" : "Seedance 2.5"} Video${estCost ? ` · ~RM${estCost}` : ""}`
           )}
         </button>
 

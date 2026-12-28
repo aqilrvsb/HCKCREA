@@ -37,7 +37,7 @@ export const VIDEO_ALLOWED: SlotProvider[] = [
   "p1", "p2-a", "p2-b", "p5",
   "p6-a", "p6-b", "p6-c", "p6-d", "p6-e", "p6-f", "p6-g", "p6-h",
   "p7",
-  // p10 = ToAPIs (lib/p10.ts) — Omni 1.2, Grok 1.5, Seedance 2.5 Flash, HappyWan (+ Goyang's Muse / Veo Lite).
+  // p10 = ToAPIs (lib/p10.ts) — Omni 1.2, Grok 1.5, Seedance 2.5 Flash, HappyWan, Muse 2 (+ Goyang's Muse / Veo Lite).
   // Listed several times in a pool on purpose: each listing is one
   // more ToAPIs attempt (2026-11-20: main p10 + fallback p10 ×2 = 3 tries, then the error).
   "p10",
@@ -91,6 +91,9 @@ const DEFAULT_SEEDANCE_FALLBACK: SlotProvider[] = ["p10", "p10", "none", "none",
 // HappyWan (2026-12-12) — ToAPIs only (no other provider sells it): main p10 + fallback p10 ×2.
 const DEFAULT_HAPPYWAN_MAIN: SlotProvider[] = ["p10", "none", "none", "none", "none", "none", "none", "none", "none", "none"];
 const DEFAULT_HAPPYWAN_FALLBACK: SlotProvider[] = ["p10", "p10", "none", "none", "none", "none", "none", "none", "none", "none"];
+// Muse 2 (2026-12-28) — ToAPIs only: main p10 + fallback p10 ×2, like HappyWan.
+const DEFAULT_MUSE2_MAIN: SlotProvider[] = ["p10", "none", "none", "none", "none", "none", "none", "none", "none", "none"];
+const DEFAULT_MUSE2_FALLBACK: SlotProvider[] = ["p10", "p10", "none", "none", "none", "none", "none", "none", "none", "none"];
 // Gemini Omni Flash 1.1 — APIPod-only (p6). Its OWN pool so admin can rotate it
 // independently of the (Crun-based) GeminiOmni pool above. Main rotates two p6
 // keys for throughput; fallback covers another key for retries.
@@ -281,7 +284,24 @@ export async function getHappyWanFallbackSlots(): Promise<SlotProvider[]> {
   return sanitizeSlotList(raw?.slots, count, VIDEO_ALLOWED, DEFAULT_HAPPYWAN_FALLBACK);
 }
 
-export type CascadeAsset = "video" | "image" | "grok" | "cinema" | "sora2" | "gemini" | "gemini-flash" | "seedance" | "happywan";
+// Muse 2 cascade — its own pool (muse2_main_slots / muse2_fallback_slots).
+export async function getMuse2MainSlots(): Promise<SlotProvider[]> {
+  const [count, raw] = await Promise.all([
+    getSlotCount("muse2_main_count"),
+    getSetting<{ slots: SlotProvider[] }>("muse2_main_slots"),
+  ]);
+  return sanitizeSlotList(raw?.slots, count, VIDEO_ALLOWED, DEFAULT_MUSE2_MAIN);
+}
+
+export async function getMuse2FallbackSlots(): Promise<SlotProvider[]> {
+  const [count, raw] = await Promise.all([
+    getSlotCount("muse2_fallback_count"),
+    getSetting<{ slots: SlotProvider[] }>("muse2_fallback_slots"),
+  ]);
+  return sanitizeSlotList(raw?.slots, count, VIDEO_ALLOWED, DEFAULT_MUSE2_FALLBACK);
+}
+
+export type CascadeAsset = "video" | "image" | "grok" | "cinema" | "sora2" | "gemini" | "gemini-flash" | "seedance" | "happywan" | "muse2";
 
 // Atomic round-robin counter for either MAIN or FALLBACK slot list.
 // Two separate counters per asset so main/fallback rotation are

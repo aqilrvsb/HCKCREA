@@ -23,6 +23,10 @@
 //             image_with_roles first_frame / last_frame | reference_images (≤ 50, reference_task_type "reference").
 //             Reference mode honours the ratio (landscape photo → 720×1280 at 9:16); frames are fitted like Seedance.
 //             $0.08/s at 720p (measured $0.16 per 2 s, 2026-12-12; audio on or off costs the same).
+//   Muse 2    POST /v1/videos/generations   model muse-video-2 · 4–30 s · 720p only · 24 fps · native audio (on)
+//             first_frame_image (+ last_frame_image) | image_urls (≤ 20 references, @Image1… in the prompt) | text.
+//             Takes an explicit aspect_ratio in every mode; frames are fitted to the shape too. $0.012/s flat
+//             (list price, every shape / length; added 2026-12-28 — owner: own model in Original Video).
 //   Status    GET /v1/tasks/{id} — the one address that answers for every model. Do NOT poll an Omni-style
 //             /v1/videos/{id} for a Grok task: it answers HTTP 501 "Generation failed" for a task that succeeded.
 //
@@ -48,6 +52,9 @@ export const P10_GROK_MODEL = "grok-video-1.5";
 // Original Video (owner 2026-12-12): Seedance 2.5 Flash + HappyWan standard — both 720p, audio on, 6 shapes.
 export const P10_SEEDANCE_MODEL = "seedance-2-5-flash";
 export const P10_HAPPYWAN_MODEL = "happywan";
+// Muse Video 2 (owner 2026-12-28) — its own Original Video model. NOT Goyang's Muse ("muse-video", kept on purpose).
+export const P10_MUSE2_MODEL = "muse-video-2";
+const MUSE2_ASPECTS = ["9:16", "16:9", "1:1", "3:4", "4:3", "2:3", "3:2", "21:9"];
 const SD_HW_ASPECTS = ["9:16", "16:9", "1:1", "3:4", "4:3", "21:9"];
 const GROK_ASPECTS = ["9:16", "16:9", "1:1", "3:4", "4:3", "2:3", "3:2"];
 /** Grok reference mode (reference_images_to_video) fails on ToAPIs below 4 s — measured 2026-12-11. */
@@ -66,8 +73,10 @@ async function p10Config(): Promise<{ base: string; key: string }> {
 }
 
 /** Which ToAPIs model a cascade model id maps to (null = not served on p10). */
-export function p10ModelFor(model: string | undefined): "omni" | "grok" | "veo-lite" | "muse" | "seedance" | "happywan" | null {
+export function p10ModelFor(model: string | undefined): "omni" | "grok" | "veo-lite" | "muse" | "muse2" | "seedance" | "happywan" | null {
   const m = String(model || "").toLowerCase();
+  // Muse 2 BEFORE the bare "muse" (Goyang's muse-video) match
+  if (m.includes("muse-video-2") || m.includes("muse2")) return "muse2";
   if (m.includes("happywan")) return "happywan";
   if (m.includes("seedance")) return "seedance";
   if (m.includes("muse")) return "muse";
@@ -113,7 +122,7 @@ export async function p10CreateVideo(input: {
   const { base, key } = await p10Config();
   if (!key) return { ok: false, error: "P10 key not configured", provider: "p10" };
   const kind = p10ModelFor(input.model);
-  if (!kind) return { ok: false, error: `P10 serves only Omni 1.2, Grok 1.5, Seedance 2.5 Flash, HappyWan, Veo 3.1 Lite and Muse, not "${input.model}"`, provider: "p10" };
+  if (!kind) return { ok: false, error: `P10 serves only Omni 1.2, Grok 1.5, Seedance 2.5 Flash, HappyWan, Muse 2, Veo 3.1 Lite and Muse, not "${input.model}"`, provider: "p10" };
   if (input.refVideoUrl) return { ok: false, error: "P10 does not accept a reference video", provider: "p10" };
 
   const refs = (input.imageUrls || []).filter((u) => typeof u === "string" && /^https?:\/\//i.test(u.trim())).map((u) => u.trim());
@@ -167,6 +176,30 @@ export async function p10CreateVideo(input: {
       body.reference_images = refs.slice(0, 9);
     } else {
       body.reference_task_type = "auto";
+    }
+  } else if (kind === "muse2") {
+    // Muse 2 (Original Video): text | start (+ end) frame | references; sound on; the chosen shape in every mode.
+    const museAspect = MUSE2_ASPECTS.includes(String(input.aspectRatio)) ? String(input.aspectRatio) : aspect;
+    path = "/v1/videos/generations";
+    body = {
+      model: P10_MUSE2_MODEL,
+      prompt,
+      duration: Number.isFinite(reqDur) && reqDur >= 4 && reqDur <= 30 ? reqDur : 8,
+      resolution: "720p",
+      generate_audio: true,
+      aspect_ratio: museAspect,
+    };
+    if (refs.length && mode === "frame") {
+      const { fitFrameToAspect } = await import("@/lib/frame-fit");
+      body.first_frame_image = await fitFrameToAspect(refs[0], museAspect);
+      if (refs[1]) body.last_frame_image = await fitFrameToAspect(refs[1], museAspect);
+    } else if (refs.length && mode !== "text") {
+      body.image_urls = refs.slice(0, 9);
+      // Muse 2 reads references by tag (@Image1…) — name them unless the client already did
+      if (!/@Image\d/.test(prompt)) {
+        const n = body.image_urls.length;
+        body.prompt = `${prompt}\n\nReference image${n > 1 ? "s" : ""}: ${Array.from({ length: n }, (_, i) => `@Image${i + 1}`).join(", ")} — keep the product / subject exactly as shown.`;
+      }
     }
   } else if (kind === "muse") {
     // Goyang product route: references only — image 1 is the start frame the prompt pins the framing to.

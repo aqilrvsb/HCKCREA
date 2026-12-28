@@ -1080,16 +1080,17 @@ Power-user raw video generator. Prompt is sent 100% VERBATIM — no auto-locks, 
 2. **⚡ Grok 1.5** (orange) — 1–15 s slider (References needs at least 4 s), 720p, priced per second. Shapes 9:16 / 16:9 / 1:1 / 3:4 / 4:3 / 2:3 / 3:2. Modes: References (≤ 3) / Text only / Start frame.
 3. **🌸 Seedance 2.5** (pink, Seedance 2.5 Flash) — 4–15 s slider (default 5), 720p, with audio, priced per second. Shapes 9:16 / 16:9 / 1:1 / 3:4 / 4:3 / 21:9. Modes: References (≤ 5) / Text only / Start + End frame.
 4. **🌀 HappyWan** (green) — 2–15 s slider (default 5), 720p, with audio, priced per second. Same shapes and modes as Seedance 2.5.
-5. **🎐 Goyang** (purple) — hand-held product sway, no audio, no face. 2–10 s slider (default 8), one flat price whatever the length. Product photos (1–3) or a TikTok Shop / Shopee link → AI draws the hand holding the product → the clip sways from that frame.
+5. **🎨 Muse 2** (indigo, Muse Video 2) — 4–30 s slider (default 8), 720p, with audio, priced per second (the cheapest per second). Shapes 9:16 / 16:9 / 1:1 / 3:4 / 4:3 / 2:3 / 3:2 / 21:9. Modes: References (≤ 5) / Text only / Start + End frame. (Not the same as Goyang, which keeps its own Muse.)
+6. **🎐 Goyang** (purple) — hand-held product sway, no audio, no face. 2–10 s slider (default 8), one flat price whatever the length. Product photos (1–3) or a TikTok Shop / Shopee link → AI draws the hand holding the product → the clip sways from that frame.
 
 **Image modes**:
 - **References (Recommend)**: the photos are a guide for the product / character; the video keeps your chosen shape.
 - **Text only**: no image, pure text-to-video (all models except Goyang).
-- **Start frame**: image 1 becomes the first frame (Omni / Seedance / HappyWan also take an optional End frame). The photo is fitted to the chosen shape, so a landscape photo still gives a 9:16 clip.
+- **Start frame**: image 1 becomes the first frame (Omni / Seedance / HappyWan / Muse 2 also take an optional End frame). The photo is fitted to the chosen shape, so a landscape photo still gives a 9:16 clip.
 
 **⚡ Tarik Info (TikTok link)**: in References or Start frame mode, paste a TikTok Shop / Shopee product link and press ⚡ Tarik Info — the tab pulls up to 3 product photos into the slots (Start frame: photo 1 only) and adds a "Produk: <name>" line to the prompt (Goyang fills its own product-name field). Check the photos, then Generate.
 
-**Price**: the Generate button shows the estimate (~RM…). Per-second models (Grok, Seedance, HappyWan) = rate × seconds; Omni and Goyang are flat. Charged only when the video succeeds.
+**Price**: the Generate button shows the estimate (~RM…). Per-second models (Grok, Seedance, HappyWan, Muse 2) = rate × seconds; Omni and Goyang are flat. Charged only when the video succeeds.
 
 **SOP — first Original Video clip**:
 1. Pick a model chip.
@@ -1100,7 +1101,7 @@ Power-user raw video generator. Prompt is sent 100% VERBATIM — no auto-locks, 
 6. Click Generate. The job shows as a live card in History.
 7. Failed → the system retries automatically (main + 2 fallbacks); if it still fails, the card shows the error and Resubmit.
 
-**Cascade routing**: each model has its own main + fallback pool in Admin → Settings → Cascade (omni, grok, seedance, happywan) — default P10 main + P10 ×2 fallback.
+**Cascade routing**: each model has its own main + fallback pool in Admin → Settings → Cascade (omni, grok, seedance, happywan, muse2) — default P10 main + P10 ×2 fallback.
 
 === TAB 05: CLONE PROMPT ===
 Clone an existing successful TikTok video's prompt structure. Paste a competitor's video URL or upload a sample MP4 → AI analyzes the shot composition, dialog pacing, framework → regenerates a Malay-language version with YOUR product.

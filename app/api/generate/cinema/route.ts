@@ -5,7 +5,7 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { generateVideoWithCascade } from "@/lib/video-cascade";
 import { freshMd5Images } from "@/lib/flagged-image";
 import { GROK_REF_MIN_SECONDS } from "@/lib/p10";
-import { getCinemaRate, getGeminiRate, getGeminiFlashRate, getHappyWanRate, getP2Config, getSeedanceRate, getSetting, getVeoRate } from "@/lib/settings";
+import { getCinemaRate, getGeminiRate, getGeminiFlashRate, getHappyWanRate, getMuse2Rate, getP2Config, getSeedanceRate, getSetting, getVeoRate } from "@/lib/settings";
 
 // POST /api/generate/cinema — Original Video tab + legacy Viral. Three
 // provider options:
@@ -52,7 +52,7 @@ export async function POST(req: Request) {
   // Gemini fixes resolution at 1080p; other providers honour the request
   // body (or default to 720p). Sora 2 / Veo / Grok still go through their
   // existing 720/480p validation.
-  const modelChoice: "grok" | "veo" | "sora2" | "gemini" | "gemini-flash" | "seedance" | "happywan" =
+  const modelChoice: "grok" | "veo" | "sora2" | "gemini" | "gemini-flash" | "seedance" | "happywan" | "muse2" =
     body?.model === "veo"
       ? "veo"
       : body?.model === "sora2"
@@ -65,7 +65,9 @@ export async function POST(req: Request) {
               ? "seedance"
               : body?.model === "happywan"
                 ? "happywan"
-                : "grok";
+                : body?.model === "muse2"
+                  ? "muse2"
+                  : "grok";
   // Omni 1.2 on ToAPIs (since 2026-11-20) is 720p only; Omni Flash stays 1080p (hidden in the UI).
   const resolution =
     modelChoice === "gemini"
@@ -82,6 +84,7 @@ export async function POST(req: Request) {
   //               4|6|8|10 but the chip only exposes 10)
   //   • Seedance → 4-15 (Seedance 2.5 Flash on ToAPIs takes 4–30; slider capped at 15)
   //   • HappyWan → 2-15 (ToAPIs takes 2–45; slider capped at 15)
+  //   • Muse 2   → 4-30 (ToAPIs' full range)
   //   • Grok     → 1-15 (Grok Imagine 1.5 Preview spec; slider, per-second
   //               billing). Was 6-30 (legacy grok) which floored a client's
   //               3s pick up to 6s — fixed 2026-06-19 so the slider is honoured.
@@ -100,6 +103,8 @@ export async function POST(req: Request) {
               ? Math.min(15, Math.max(4, Math.round(Number(body?.duration || 5))))
               : modelChoice === "happywan"
               ? Math.min(15, Math.max(2, Math.round(Number(body?.duration || 5))))
+              : modelChoice === "muse2"
+              ? Math.min(30, Math.max(4, Math.round(Number(body?.duration || 8))))
               // Grok References (reference_images_to_video) fails under 4 s on ToAPIs — the client is charged
               // for the length actually made.
               : Math.min(15, Math.max(body?.image_mode === "ingredient" ? GROK_REF_MIN_SECONDS : 1, Math.round(Number(body?.duration || 6))));
@@ -126,10 +131,10 @@ export async function POST(req: Request) {
   // (The 2026-06-30 "Grok is start-frame only" clamp is gone: Grok 1.5 on ToAPIs does text, start frame and
   // references — owner 2026-12-11: Grok gets the same three modes as Omni.)
   const imageMode = imageModeRaw;
-  // The ToAPIs models (Grok, Omni, Seedance, HappyWan) fit a start frame / image 1 to the chosen shape, so the
+  // The ToAPIs models (Grok, Omni, Seedance, HappyWan, Muse 2) fit a start frame / image 1 to the chosen shape, so the
   // shape is kept on the row for retries; the older providers take the image's own shape (null).
   const storedAspect =
-    imageMode === "text" || ["grok", "gemini", "seedance", "happywan"].includes(modelChoice) ? aspectRatio : null;
+    imageMode === "text" || ["grok", "gemini", "seedance", "happywan", "muse2"].includes(modelChoice) ? aspectRatio : null;
   const cinemaProvider =
     modelChoice === "veo"
       ? "veo"
@@ -141,7 +146,9 @@ export async function POST(req: Request) {
             ? "bytedance"
             : modelChoice === "happywan"
               ? "happywan"
-              : "grok-imagine";
+              : modelChoice === "muse2"
+                ? "muse2"
+                : "grok-imagine";
   // GeminiOmni "Video Reference" mode — video-only (no images). The UI
   // sends image_mode="video" + video_url; both providers support it
   // (P2 Crun video_list, P6 APIPod gemini-omni-extend). Only meaningful
@@ -325,6 +332,9 @@ export async function POST(req: Request) {
       } else if (modelChoice === "happywan") {
         // HappyWan — per-second rate × duration (2-15s range).
         cost = Number(((await getHappyWanRate()) * duration).toFixed(4));
+      } else if (modelChoice === "muse2") {
+        // Muse 2 — per-second rate × duration (4-30s range).
+        cost = Number(((await getMuse2Rate()) * duration).toFixed(4));
       } else {
         // Grok per-second
         cost = Number((cinemaRatePerSec * duration).toFixed(4));
@@ -360,6 +370,8 @@ export async function POST(req: Request) {
         model = "seedance";
       } else if (modelChoice === "happywan") {
         model = "happywan"; // ToAPIs only
+      } else if (modelChoice === "muse2") {
+        model = "muse2"; // ToAPIs only — p10 maps it to muse-video-2
       } else {
         model = imageMode !== "text" ? cfg.grokI2V : cfg.grokT2V;
       }
@@ -401,7 +413,7 @@ export async function POST(req: Request) {
             ? []
             : modelChoice === "sora2"
               ? effectiveImageUrls.slice(0, 1)
-              : modelChoice === "seedance" || modelChoice === "happywan"
+              : modelChoice === "seedance" || modelChoice === "happywan" || modelChoice === "muse2"
                 ? effectiveImageUrls.slice(0, 5)
                 : effectiveImageUrls.slice(0, 3);
 
@@ -458,7 +470,9 @@ export async function POST(req: Request) {
                     ? "seedance"
                     : modelChoice === "happywan"
                       ? "happywan"
-                      : "video",
+                      : modelChoice === "muse2"
+                        ? "muse2"
+                        : "video",
       });
       if (result.ok) {
         createdOk = true;

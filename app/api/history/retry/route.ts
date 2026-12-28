@@ -316,6 +316,8 @@ export async function POST(req: Request) {
         model = "seedance";
       } else if (meta.modelChoice === "happywan") {
         model = "happywan";
+      } else if (meta.modelChoice === "muse2") {
+        model = "muse2";
       } else {
         model = refImage ? cfg.grokI2V : cfg.grokT2V;
       }
@@ -452,7 +454,7 @@ export async function POST(req: Request) {
     //   • Grok rows     → tab='cinema' or 'original-video' or 'grok' +
     //                     modelChoice='grok' (or model has 'grok') → grok cascade
     //   • Everything else (UGC, Auto, Veo viral, clone) → video cascade
-    let asset: "video" | "grok" | "cinema" | "sora2" | "gemini" | "gemini-flash" | "seedance" | "happywan" = "video";
+    let asset: "video" | "grok" | "cinema" | "sora2" | "gemini" | "gemini-flash" | "seedance" | "happywan" | "muse2" = "video";
     if (row.tab === "sora2") asset = "sora2";
     else if (meta.modelChoice === "sora2" || /sora/i.test(model)) {
       asset = "sora2";
@@ -469,6 +471,7 @@ export async function POST(req: Request) {
       asset = "gemini";
     }
     else if (meta.modelChoice === "happywan" || /happywan/i.test(model)) asset = "happywan";
+    else if (meta.modelChoice === "muse2" || /muse-video-2/i.test(model)) asset = "muse2";
     else if (row.tab === "seedance") asset = "seedance";
     else if (meta.modelChoice === "seedance" || /seedance/i.test(model)) {
       // Original Video tab Seedance rows have tab='original-video', not
