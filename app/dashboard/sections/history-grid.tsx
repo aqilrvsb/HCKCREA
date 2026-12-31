@@ -2153,10 +2153,19 @@ function HistoryCardInner({
   // "Tukar sub" replace picker (storyboard rows only).
   const [tukarOpen, setTukarOpen] = useState(false);
   const [videoing, setVideoing] = useState(false);
-  // "Generate Video" provider popup (storyboard rows) — Omni or Omni Flash
-  // (Seedance was replaced by Omni Flash per user direction). FIXED 10s / 1
-  // video here — the duration picker lives on the Original Video tab instead.
+  // "Generate Video" model popup (storyboard rows) — Omni 1.2 or Muse 2 (owner 2026-12-31), FIXED 15 s / 1 video
+  // (the duration picker lives on the Original Video tab instead). Live prices are read when the popup opens.
   const [vidPickOpen, setVidPickOpen] = useState(false);
+  const [sbRates, setSbRates] = useState<{ omni?: number; muse2PerSec?: number }>({});
+  useEffect(() => {
+    if (!vidPickOpen) return;
+    let cancel = false;
+    const read = (url: string) => fetch(url, { cache: "no-store" }).then((r) => r.json()).then((d) => Number(d?.rate)).catch(() => NaN);
+    void Promise.all([read("/api/gemini/rate"), read("/api/muse2/rate")]).then(([omni, muse2PerSec]) => {
+      if (!cancel) setSbRates({ omni: omni > 0 ? omni : undefined, muse2PerSec: muse2PerSec > 0 ? muse2PerSec : undefined });
+    });
+    return () => { cancel = true; };
+  }, [vidPickOpen]);
   // Bottom-right "submitted" toast after firing a storyboard→video job.
   const [submitToast, setSubmitToast] = useState<string | null>(null);
   // Show a brief bottom-right toast (auto-dismiss) — used for Save + regen so
@@ -2198,8 +2207,8 @@ function HistoryCardInner({
   // in Original Video as "Generating…". Only a genuine failure surfaces (an
   // alert), so a silent no-op can't happen. Optimistic close means clicking a
   // provider feels instant even though the fetch is still in flight.
-  // Since 2026-11-20 a storyboard video is ALWAYS Omni 1.2 · 15 s (ToAPIs) — no model / length choice (owner's rule).
-  async function handleGenVideoFromStoryboard() {
+  // A storyboard video is always 15 s (ToAPIs) — the model is Omni 1.2 or Muse 2 (owner 2026-12-31).
+  async function handleGenVideoFromStoryboard(provider: "gemini" | "muse2") {
     if (videoing) return;
     setVidPickOpen(false); // close all the modal right away
     setVideoing(true);
@@ -2207,7 +2216,7 @@ function HistoryCardInner({
       const r = await fetch("/api/generate/storyboard/video", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ history_id: item.id, provider: "gemini", duration: 15 }),
+        body: JSON.stringify({ history_id: item.id, provider, duration: 15 }),
       });
       const d = await r.json().catch(() => ({}));
       if (!r.ok || !d?.ok) {
@@ -2216,7 +2225,7 @@ function HistoryCardInner({
         // Small bottom-right toast so the client knows it was submitted.
         // Auto-dismisses after 4.5s.
         setSubmitToast(
-          `🎬 Video Omni 1.2 (15s) dihantar — akan muncul di tab Original Video.`
+          `🎬 Video ${provider === "muse2" ? "Muse 2" : "Omni 1.2"} (15s) dihantar — akan muncul di tab Original Video.`
         );
         window.setTimeout(() => setSubmitToast(null), 4500);
         window.dispatchEvent(new CustomEvent("history:refresh"));
@@ -3260,7 +3269,7 @@ function HistoryCardInner({
       {tukarOpen && isStoryboard && (
         <StoryboardReplaceModal historyId={item.id} subPage={((item.metadata as any)?.sub_page === 2 ? 2 : (item.metadata as any)?.sub_page === 3 ? 3 : 1)} onClose={() => setTukarOpen(false)} />
       )}
-      {/* Generate Video — one tap to confirm: always Omni 1.2 · 15s · 1 video (no other model since 2026-11-20). */}
+      {/* Generate Video — one tap on a model fires it: Omni 1.2 or Muse 2 · 15s · 1 video. */}
       {vidPickOpen && isStoryboard && (
         <Portal>
         <div
@@ -3274,19 +3283,27 @@ function HistoryCardInner({
             onClick={(e) => e.stopPropagation()}
           >
             <div className="text-[13px] font-extrabold text-[var(--color-text-primary)] mb-1">🎬 Jana Video dari Storyboard</div>
-            <div className="text-[11px] text-[var(--color-text-muted)] mb-3">Tekan untuk terus jana (15 saat · 1 video).</div>
+            <div className="text-[11px] text-[var(--color-text-muted)] mb-3">Pilih model — terus jana (15 saat · 1 video).</div>
 
-            {/* The only model: fires the job + closes the modal immediately. */}
-            <div className="grid grid-cols-1 gap-2 mb-3">
-              <button
-                onClick={() => void handleGenVideoFromStoryboard()}
-                disabled={videoing}
-                className="text-left px-3 py-3 rounded-xl transition-transform hover:scale-[1.02] disabled:opacity-40"
-                style={{ border: "1px solid var(--color-border)", background: "var(--color-bg)" }}
-              >
-                <span className="block text-[12px] font-bold text-[var(--color-text-primary)]">✨ Omni 1.2</span>
-                <span className="block text-[10px] text-[var(--color-text-muted)]">15s · 720p</span>
-              </button>
+            {/* Each model button fires the job + closes the modal immediately. */}
+            <div className="grid grid-cols-2 gap-2 mb-3">
+              {([
+                { id: "gemini", label: "✨ Omni 1.2", price: sbRates.omni },
+                { id: "muse2", label: "🎨 Muse 2", price: sbRates.muse2PerSec ? sbRates.muse2PerSec * 15 : undefined },
+              ] as const).map((m) => (
+                <button
+                  key={m.id}
+                  onClick={() => void handleGenVideoFromStoryboard(m.id)}
+                  disabled={videoing}
+                  className="text-left px-3 py-3 rounded-xl transition-transform hover:scale-[1.02] disabled:opacity-40"
+                  style={{ border: "1px solid var(--color-border)", background: "var(--color-bg)" }}
+                >
+                  <span className="block text-[12px] font-bold text-[var(--color-text-primary)]">{m.label}</span>
+                  <span className="block text-[10px] text-[var(--color-text-muted)]">
+                    15s · 720p{m.price ? ` · RM${m.price.toFixed(2)}` : ""}
+                  </span>
+                </button>
+              ))}
             </div>
 
             <button

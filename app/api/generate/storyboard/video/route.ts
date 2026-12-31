@@ -4,7 +4,7 @@ import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { orChat } from "@/lib/openrouter";
 import { generateVideoWithCascade } from "@/lib/video-cascade";
-import { getGeminiRate, getGeminiFlashRate } from "@/lib/settings";
+import { getGeminiRate, getMuse2Rate } from "@/lib/settings";
 import { hasEnoughCredits } from "@/lib/deduct";
 import { rehostToContent } from "@/lib/b2";
 import { MUSLIMAH_VIDEO } from "@/lib/storyboard-locks";
@@ -18,10 +18,11 @@ export const runtime = "nodejs";
 export const maxDuration = 300;
 export const dynamic = "force-dynamic";
 
-// POST /api/generate/storyboard/video  { history_id }
+// POST /api/generate/storyboard/video  { history_id, provider?: "gemini" | "muse2" }
 //
 // "Generate Video" from a finished storyboard card. Sends the storyboard grid
-// (image 1) + the product photo (image 2) to Omni 1.2 (gemini, 15 s, ingredient → P10)
+// (image 1) + the product photo (image 2) to Omni 1.2 (gemini, flat price) or Muse 2 (muse2, per second) —
+// both 15 s, references → P10 (ToAPIs) —
 // with a FIXED role-split prefix and a DYNAMIC creative-direction line written
 // per the storyboard's sub-style + product. The video lands in the Original
 // Video history grid.
@@ -39,9 +40,10 @@ export async function POST(req: Request) {
   const body = await req.json().catch(() => ({}));
   const historyId = String(body?.history_id || "").trim();
   if (!historyId) return NextResponse.json({ error: "history_id diperlukan" }, { status: 400 });
-  // Since 2026-11-20 a storyboard video is ALWAYS Gemini Omni 1.2 on ToAPIs, 15 s (owner's rule: no other model,
-  // 15 s per video). Whatever an older client sends is ignored.
-  const videoProvider = "gemini" as "gemini" | "gemini-flash";
+  // A storyboard video is 15 s on ToAPIs (owner's rule since 2026-11-20). Model: Gemini Omni 1.2 (default) or Muse 2
+  // (owner 2026-12-31: "add alternative … muse2 also, not only omni 1.2"). Anything else an older client sends = Omni.
+  const videoProvider: "gemini" | "muse2" = body?.provider === "muse2" ? "muse2" : "gemini";
+  const isMuse2 = videoProvider === "muse2";
   const duration = 15;
 
   const admin = createAdminClient();
@@ -104,12 +106,11 @@ export async function POST(req: Request) {
     }
   }
 
-  // Omni = flat per-video rate (rate_gemini, whatever the length); Omni Flash = live per-second rate ×
-  // duration (settle re-reads the same live rate, so admin price changes apply).
-  const cost =
-    videoProvider === "gemini-flash"
-      ? Number(((await getGeminiFlashRate()) * duration).toFixed(4))
-      : Number((await getGeminiRate("10")).toFixed(4));
+  // Omni = flat per-video rate (rate_gemini, whatever the length); Muse 2 = live per-second rate × duration
+  // (rate_muse2; settle re-reads the same live rate, so admin price changes apply).
+  const cost = isMuse2
+    ? Number(((await getMuse2Rate()) * duration).toFixed(4))
+    : Number((await getGeminiRate("10")).toFixed(4));
   if (!(await hasEnoughCredits(user.id, cost))) {
     return NextResponse.json({ error: `Kredit tak cukup untuk video (perlu RM ${cost.toFixed(2)}). Top up dulu.` }, { status: 402 });
   }
@@ -123,20 +124,25 @@ export async function POST(req: Request) {
   const tail = noPerson
     ? `PRODUCT ONLY — no human appears at any moment (no presenter, model, face, body, hands, fingers, silhouette or reflection of a person); show only the product, its texture, props and the setting, with the product moving on its own. Natural Bahasa Melayu off-screen voiceover narration (no Indonesian slang), ${captionRule}, vertical 9:16, about ${duration} seconds. No on-screen medical or whitening claims.`
     : `${muslimah ? "Malaysian Muslimah presenter. " + MUSLIMAH_VIDEO + " " : "Malaysian presenter, "}natural Bahasa Melayu voiceover (no Indonesian slang), ${captionRule}, vertical 9:16, about ${duration} seconds. No on-screen medical or whitening claims.`;
-  // Storyboard blueprint (image 1) + separate product ref (image 2). Both Omni
-  // AND Seedance use this SAME two-image flow now — Seedance runs through p7
-  // (PixelByte) which has no face filter, so no special-casing.
+  const imageUrls = [storyboardUrl, productImage].filter(Boolean).slice(0, 2);
+
+  // Storyboard blueprint (image 1) + separate product ref (image 2) — the same two-image flow for both models.
+  // Muse 2 reads its references by tag (@Image1, @Image2), so it gets the tags, and the product line only when a
+  // product photo is actually sent. Omni's wording is unchanged.
+  const img1 = isMuse2 ? "@Image1" : "image 1";
+  const img2 = isMuse2 ? "@Image2" : "image 2";
+  const productLine = !isMuse2 || imageUrls.length > 1
+    ? `Use ${img2} ONLY as the product identity reference (copy the exact label text, colour, shape and packaging; never redraw or invent the label — if it can't be shown sharply, angle the product away). `
+    : "";
   const buildPrompt = (creative: string) =>
-    `Use image 1 as the storyboard blueprint ONLY — follow its panels and actions in order, but do NOT show or display the storyboard grid itself; open directly on live action at 0:00. ` +
-    `Use image 2 ONLY as the product identity reference (copy the exact label text, colour, shape and packaging; never redraw or invent the label — if it can't be shown sharply, angle the product away). ` +
+    `Use ${img1} as the storyboard blueprint ONLY — follow its panels and actions in order, but do NOT show or display the storyboard grid itself; open directly on live action at 0:00. ` +
+    productLine +
     `${creative} ` + tail;
 
   const defaultCreative = noPerson
     ? `Create a ${main === "pc" ? "premium cinematic" : "natural UGC-style"} 15-second vertical product-only video in a Malaysian setting, with no people on screen.`
     : `Create a ${main === "pc" ? "premium cinematic" : "natural UGC-style"} 15-second vertical video for the product, Malaysian presenter and setting.`;
   const provisionalPrompt = buildPrompt(defaultCreative);
-
-  const imageUrls = [storyboardUrl, productImage].filter(Boolean).slice(0, 2);
 
   const { data: hist } = await admin
     .from("history")
@@ -158,13 +164,13 @@ export async function POST(req: Request) {
         campaign: meta.campaign || false,
         campaign_index: meta.campaign_index || null,
         campaign_total: meta.campaign_total || null,
-        // Provider picked in the storyboard popup. model/modelChoice drive the
-        // cascade pool + rate lookup on Resubmit and at settle.
-        model: videoProvider === "gemini-flash" ? "gemini-omni-flash-1.1" : "google/gemini-omni",
+        // Model picked in the storyboard popup. model/modelChoice drive the cascade pool + rate lookup on
+        // Resubmit and at settle — Muse 2 rows look exactly like the Original Video tab's (modelChoice "muse2").
+        model: isMuse2 ? "muse2" : "google/gemini-omni",
         modelChoice: videoProvider,
-        cinemaProvider: "p10", // Omni 1.2 runs on P10 (gemini_main_slots)
+        cinemaProvider: isMuse2 ? "muse2" : "p10", // both run on P10 (ToAPIs) through their own pools
         imageMode: "ingredient",
-        resolution: "720p", // Omni 1.2 on P10 is 720p only
+        resolution: "720p", // Omni 1.2 and Muse 2 on P10 are 720p only
         aspectRatio: "9:16",
         image_urls: imageUrls,
         sub,
@@ -211,12 +217,11 @@ export async function POST(req: Request) {
       /* keep the default creative line */
     }
 
-    const asset = videoProvider === "gemini-flash" ? "gemini-flash" : "gemini";
-    const primaryModel = videoProvider === "gemini-flash" ? "gemini-omni-flash-1.1" : "google/gemini-omni";
+    const asset = isMuse2 ? "muse2" : "gemini";
+    const primaryModel = isMuse2 ? "muse2" : "google/gemini-omni";
 
-    // Omni and Omni Flash use the EXACT SAME flow — both send [storyboard,
-    // product] with the two-image prompt (ingredient/r2v). Each runs through
-    // its own admin-configured cascade pool. Nothing provider-specific here.
+    // Omni and Muse 2 use the SAME flow — both send [storyboard, product] as references (ingredient) with the
+    // two-image prompt. Each runs through its own admin-configured cascade pool (gemini / muse2 slots).
     const refs = imageUrls;
     const prompt = buildPrompt(creative);
     const baseMeta = { ...(hist.metadata || {}), image_urls: refs };
